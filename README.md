@@ -1,0 +1,208 @@
+# metadata-tui
+
+A comprehensive metadata analysis tool for images and documents, featuring both a premium Terminal User Interface (TUI) and a full-featured CLI. Built for digital forensics, photography workflows, and privacy auditing.
+
+## Features
+
+### Core Analysis
+- **Multi-format support**: 40 extractors across images, audio, video,
+  documents, archives, executables, and fonts — see `metadata-tui formats`
+- **EXIF metadata extraction**: Camera settings, timestamps, lens info, software
+- **GPS coordinate extraction**: DMS and decimal formats, altitude, speed, track
+- **SHA-256 hashing**: Streaming computation, collision resistance notes
+- **Filesystem vs embedded timestamps**: Distinguishes creation/modification/access times
+- **Read-only binary inspection**: ELF/PE/Mach-O headers, sections, symbols —
+  never executes or modifies the file
+
+### GPS Intelligence
+- **Coordinate conversion**: DMS ↔ decimal degrees
+- **Validation**: Bounds checking, malformed data handling
+- **Reverse geocoding** (opt-in): Nominatim, coordinates only (never files), 30-day in-memory cache
+- **Map integration**: Open in OpenStreetMap or Google Maps
+
+### Terminal Interface
+- **Dashboard**: Recent files, quick overview, metadata + GPS panels
+- **File Explorer**: Directory navigation, multi-select, filtering
+- **File Analysis** (tabbed): Overview, EXIF, GPS, Hash, Notes
+- **GPS Detail**: Full coordinate display, altitude, movement data, address
+- **Batch Processing**: Background workers, progress gauge, per-file error isolation
+- **Compare**: Field-level diff of two files (changed/only-in-A/only-in-B)
+- **Timeline**: Chronological events per file (filesystem, EXIF, GPS)
+- **Duplicates**: SHA-256 duplicate groups from a batch scan
+- **Format Inspector**: Format identification + extractor status per file
+- **Settings**: Theme, geocoding, caching, output options
+- **Help**: Contextual keyboard shortcuts
+
+### CLI Commands
+```
+metadata-tui                    # Launch TUI (interactive)
+metadata-tui analyze <paths>    # Analyze files (metadata, GPS, hashes)
+metadata-tui scan <paths>       # Batch-scan files/directories
+metadata-tui gps <paths>        # Extract GPS data
+metadata-tui info <paths>       # File info only
+metadata-tui hash <paths>       # SHA-256 hashes
+metadata-tui batch <paths>      # Batch process directory
+metadata-tui compare <a> <b>    # Field-level comparison of two files
+metadata-tui duplicates <paths># Find duplicate groups (SHA-256)
+metadata-tui timeline <paths>   # Chronological event timeline
+metadata-tui identify <paths>   # Format identification + extension mismatch
+metadata-tui formats            # List supported formats (extractor registry)
+metadata-tui tui                # Explicit TUI command
+```
+
+Options: `--recursive`, `--format text|json|csv`, `--output <file>`,
+`--geocode`, `--quiet`/`--verbose`
+
+### Performance
+- Fast startup (<50ms)
+- No per-frame allocations in TUI
+- Background worker threads for analysis
+- Minimal redraws via dirty tracking
+- Streaming SHA-256 (no full-file memory)
+
+## Installation
+
+```bash
+# From source
+cargo install --git https://github.com/yourusername/metadata-tui
+
+# Or build locally
+git clone https://github.com/yourusername/metadata-tui
+cd metadata-tui
+cargo build --release
+./target/release/metadata-tui
+```
+
+## Usage
+
+### TUI Mode
+```bash
+metadata-tui              # Launch interactive TUI
+metadata-tui tui          # Explicit TUI command
+```
+
+Keyboard shortcuts (contextual, shown at bottom):
+- `↑↓` Navigate, `←→` Change tab/directory
+- `Enter` Select/Open/Analyze
+- `Space` Multi-select (Explorer, Batch)
+- `Tab`/`Shift+Tab` Switch panel focus
+- `/` Search/Filter
+- `?` Help, `q` Quit, `Esc` Back
+- `e` Explorer, `b` Batch, `s` Settings (Dashboard)
+- `1-5` Switch analysis tabs
+- `g` GPS detail, `h` Hash detail, `c` Copy
+- `o` Open file/map, `d` Toggle DMS/Decimal
+
+### CLI Mode
+```bash
+# Single file analysis
+metadata-tui analyze photo.jpg
+
+# Multiple files with recursive directory scan
+metadata-tui analyze ./photos --recursive
+
+# JSON output for scripting
+metadata-tui analyze photo.jpg --format json
+
+# GPS extraction with reverse geocoding
+metadata-tui gps photo.jpg --geocode
+
+# Batch process with CSV export
+metadata-tui batch ./photos --recursive --format csv --output report.csv
+
+# Hash only
+metadata-tui hash photo.jpg --quiet
+```
+
+## Configuration
+
+Config file at `~/.config/metadata-tui/config.toml` (auto-created):
+```toml
+[theme]
+name = "default"       # "default" | "high_contrast"
+dark_mode = true
+
+[geocoding]
+enabled = false        # Opt-in reverse geocoding
+provider = "nominatim"
+cache_results = true
+
+[output]
+json_pretty = true
+include_hashes = true
+include_gps = true
+
+[scanning]
+recursive = false
+follow_symlinks = false
+max_depth = null
+excluded_patterns = []
+```
+
+## Privacy & Security
+
+- **No network by default**: Reverse geocoding is opt-in (`--geocode` flag or config)
+- **Coordinates only**: When geocoding, only lat/lon sent to Nominatim — never files or metadata
+- **Local processing**: All analysis runs locally
+- **No telemetry**: No usage data collected
+- **Hash ≠ authenticity**: SHA-256 verifies integrity against a known value, not proof of origin
+
+## Supported Formats
+
+40 extractors across 7 families. `metadata-tui formats` prints the live
+registry. Highlights:
+
+| Family | Extractors |
+|---|---|
+| Image | JPEG, TIFF, BigTIFF, PNG, WebP, GIF, BMP, SVG, HEIC, AVIF, ICO |
+| Audio | MP3/ID3, FLAC, OGG, WAV/RIFF, AIFF, M4A (lofty) |
+| Video | MP4/MOV, MKV/WebM, AVI, FLV (lofty + EBML) |
+| Document | PDF, OOXML (docx/xlsx), ODF, RTF |
+| Archive | ZIP, TAR, GZIP, BZ2, XZ, 7z, RAR (headers only, resource-capped) |
+| Executable | ELF, PE, Mach-O (read-only via `object`) |
+| Font | TTF, OTF, WOFF |
+
+GPS: EXIF GPSInfo (DMS and decimal) from JPEG/TIFF. Reverse geocoding is
+opt-in.
+
+## Building
+
+```bash
+# Debug build
+cargo build
+
+# Release build
+cargo build --release
+
+# With reverse geocoding feature
+cargo build --release --features reverse-geocoding
+
+# Check formatting
+cargo fmt --check
+
+# Lint
+cargo clippy
+
+# Test
+cargo test
+```
+
+## License
+
+MIT License — see [LICENSE](LICENSE)
+
+## Contributing
+
+PRs welcome. Please:
+- Run `cargo fmt` and `cargo clippy` before submitting
+- Add tests for new features
+- Keep changes minimal and focused
+
+## Acknowledgments
+
+- [`exif`](https://crates.io/crates/exif) — EXIF parsing
+- [`image`](https://crates.io/crates/image) — Image format support
+- [`pdf-extract`](https://crates.io/crates/pdf-extract) — PDF text extraction
+- [`ratatui`](https://crates.io/crates/ratatui) — TUI framework
+- [`crossterm`](https://crates.io/crates/crossterm) — Terminal manipulation
+- [`tokio`](https://crates.io/crates/tokio) — Async runtime

@@ -1,0 +1,86 @@
+[package]
+name = "metadata-tui"
+version = "2.0.0"
+edition = "2021"
+description = "Premium Rust Metadata Intelligence & Digital Forensics"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/arham/metadata-tui"
+readme = "README.md"
+keywords = ["metadata", "exif", "gps", "forensics", "tui", "cli"]
+categories = ["command-line-utilities", "graphics", "multimedia"]
+
+[workspace]
+
+[dependencies]
+# CLI
+clap = { version = "4.5", features = ["derive", "env"] }
+
+# TUI
+ratatui = { version = "0.28", features = ["crossterm"] }
+crossterm = { version = "0.28", features = ["event-stream"] }
+
+# Metadata extraction
+kamadak-exif = "0.5"
+image = { version = "0.24", features = ["jpeg", "png", "tiff", "webp"] }
+pdf-extract = "0.8"
+
+# Media metadata (audio tags + ISO-BMFF/RIFF containers)
+lofty = "0.22"
+
+# Executable formats (ELF/PE/Mach-O, read-only inspection)
+object = "0.36.7"
+
+# Archives
+zip = "2"
+
+# XML (OOXML / ODF / XMP / SVG)
+quick-xml = "0.37"
+
+# Async runtime
+tokio = { version = "1.40", features = ["full"] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Time
+chrono = { version = "0.4", features = ["serde"] }
+
+# Hashing
+sha2 = "0.10"
+
+# MIME detection
+mime_guess = "2.0"
+
+# Error handling
+anyhow = "1.0"
+
+# Config
+dirs = "5.0"
+toml = "0.8"
+
+# Utilities
+walkdir = "2.5"
+hex = "0.4"
+
+# Reverse geocoding (optional)
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], optional = true }
+
+[features]
+default = []
+reverse-geocoding = ["reqwest"]
+
+[dev-dependencies]
+tempfile = "3.10"
+pretty_assertions = "1.4"
+criterion = "0.5"
+proptest = "1.0"
+
+[[bin]]
+name = "metadata-tui"
+path = "src/main.rs"
+
+[[bench]]
+name = "benches"
+path = "benches/main.rs"
+harness = false

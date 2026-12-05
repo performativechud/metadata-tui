@@ -1,0 +1,351 @@
+//! State transition tests for the TUI
+//!
+//! These exercise pure state logic in `App` without touching any terminal.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use metadata_tui::tui::app::{App, FocusedPanel, Screen};
+use metadata_tui::AppConfig;
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+async fn app() -> App {
+    App::new(AppConfig::default()).await.unwrap()
+}
+
+#[tokio::test]
+async fn starts_on_dashboard() {
+    let app = app().await;
+    assert_eq!(app.current_screen, Screen::Dashboard);
+    assert_eq!(app.focused_panel, FocusedPanel::Explorer);
+    assert!(app.running);
+}
+
+#[tokio::test]
+async fn help_shortcut_and_escape() {
+    let mut app = app().await;
+
+    app.handle_key(key(KeyCode::Char('?'))).await.unwrap();
+    assert_eq!(app.current_screen, Screen::Help);
+
+    app.handle_key(key(KeyCode::Esc)).await.unwrap();
+    assert_eq!(app.current_screen, Screen::Dashboard);
+}
+
+#[tokio::test]
+async fn quit_shortcut() {
+    let mut app = app().await;
+    app.handle_key(key(KeyCode::Char('q'))).await.unwrap();
+    assert!(!app.running);
+}
+
+#[tokio::test]
+async fn focus_cycles_forward_and_back() {
+    let mut app = app().await;
+
+    app.handle_key(key(KeyCode::Tab)).await.unwrap();
+    assert_eq!(app.focused_panel, FocusedPanel::Overview);
+
+    app.handle_key(key(KeyCode::BackTab)).await.unwrap();
+    assert_eq!(app.focused_panel, FocusedPanel::Explorer);
+}
+
+#[tokio::test]
+async fn dashboard_shortcuts_switch_screens() {
+    let mut app = app().await;
+
+    app.handle_key(key(KeyCode::Char('e'))).await.unwrap();
+    assert_eq!(app.current_screen, Screen::FileExplorer);
+
+    app.handle_key(key(KeyCode::Esc)).await.unwrap();
+    assert_eq!(app.current_screen, Screen::Dashboard);
+
+    app.handle_key(key(KeyCode::Char('b'))).await.unwrap();
+    assert_eq!(app.current_screen, Screen::Batch);
+
+    app.handle_key(key(KeyCode::Esc)).await.unwrap();
+    app.handle_key(key(KeyCode::Char('s'))).await.unwrap();
+    assert_eq!(app.current_screen, Screen::Settings);
+}
+
+#[tokio::test]
+async fn history_entry_opens_analysis_on_enter() {
+    use metadata_tui::hashing::FileHashes;
+
+    let mut app = app().await;
+    app.history.push(metadata_tui::AnalysisResult {
+        file_info: metadata_tui::FileInfo {
+            path: std::path::PathBuf::from("/tmp/sample.jpg"),
+            name: "sample.jpg".to_string(),
+            extension: Some("jpg".to_string()),
+            mime_type: "image/jpeg".to_string(),
+            size: 1024,
+            created: None,
+            modified: None,
+            accessed: None,
+            dimensions: Some((640, 480)),
+            format: Some("JPEG".to_string()),
+        },
+        metadata: None,
+        gps: None,
+        hashes: FileHashes {
+            sha256: "ab".repeat(32),
+            size: 1024,
+        },
+        analysis_notes: Vec::new(),
+        document: Default::default(),
+    });
+
+    app.handle_key(key(KeyCode::Enter)).await.unwrap();
+    assert_eq!(app.current_screen, Screen::FileAnalysis);
+    assert!(app.current_result.is_some());
+    assert!(app.selected_file.is_some());
+}
+
+#[tokio::test]
+async fn gps_screen_toggles_dms() {
+    let mut app = app().await;
+    app.current_screen = Screen::Gps;
+
+    let before = app.gps.show_dms;
+    app.handle_key(key(KeyCode::Char('d'))).await.unwrap();
+    assert_ne!(app.gps.show_dms, before);
+}
+
+#[tokio::test]
+async fn gps_screen_scrolls() {
+    let mut app = app().await;
+    app.current_screen = Screen::Gps;
+
+    app.handle_key(key(KeyCode::PageDown)).await.unwrap();
+    assert_eq!(app.gps.scroll, 10);
+
+    app.handle_key(key(KeyCode::Home)).await.unwrap();
+    assert_eq!(app.gps.scroll, 0);
+
+    app.handle_key(key(KeyCode::PageDown)).await.unwrap();
+    app.handle_key(key(KeyCode::PageUp)).await.unwrap();
+    assert_eq!(app.gps.scroll, 0);
+}
+
+#[tokio::test]
+async fn analysis_tabs_switch_by_number_and_arrow() {
+    use metadata_tui::tui::screens::file_analysis::AnalysisTab;
+
+    let mut app = app().await;
+    app.current_screen = Screen::FileAnalysis;
+
+    app.handle_key(key(KeyCode::Char('3'))).await.unwrap();
+    assert_eq!(app.file_analysis.active_tab, AnalysisTab::Gps);
+
+    app.handle_key(key(KeyCode::Right)).await.unwrap();
+    assert_eq!(app.file_analysis.active_tab, AnalysisTab::Hash);
+
+    app.handle_key(key(KeyCode::Left)).await.unwrap();
+    assert_eq!(app.file_analysis.active_tab, AnalysisTab::Gps);
+}
+
+#[tokio::test]
+async fn batch_movement_updates_selection() {
+    let mut app = app().await;
+    app.current_screen = Screen::Batch;
+
+    // Seed two files so there is something to select.
+    app.batch
+        .files
+        .push(metadata_tui::tui::screens::batch::BatchFile {
+            path: std::path::PathBuf::from("/tmp/a.jpg"),
+            name: "a.jpg".to_string(),
+            size: 1,
+            status: metadata_tui::tui::screens::batch::BatchStatus::Pending,
+            result: None,
+            error: None,
+        });
+    app.batch
+        .files
+        .push(metadata_tui::tui::screens::batch::BatchFile {
+            path: std::path::PathBuf::from("/tmp/b.jpg"),
+            name: "b.jpg".to_string(),
+            size: 1,
+            status: metadata_tui::tui::screens::batch::BatchStatus::Pending,
+            result: None,
+            error: None,
+        });
+
+    app.handle_key(key(KeyCode::Down)).await.unwrap();
+    assert_eq!(app.batch.list_state.borrow().selected(), Some(1));
+
+    app.handle_key(key(KeyCode::Up)).await.unwrap();
+    assert_eq!(app.batch.list_state.borrow().selected(), Some(0));
+
+    app.handle_key(key(KeyCode::End)).await.unwrap();
+    assert_eq!(app.batch.list_state.borrow().selected(), Some(1));
+
+    app.handle_key(key(KeyCode::Home)).await.unwrap();
+    assert_eq!(app.batch.list_state.borrow().selected(), Some(0));
+}
+
+#[tokio::test]
+async fn batch_start_clears_results_and_marks_complete() {
+    let mut app = app().await;
+    app.current_screen = Screen::Batch;
+
+    app.batch
+        .files
+        .push(metadata_tui::tui::screens::batch::BatchFile {
+            path: std::path::PathBuf::from("/tmp/a.jpg"),
+            name: "a.jpg".to_string(),
+            size: 1,
+            status: metadata_tui::tui::screens::batch::BatchStatus::Pending,
+            result: None,
+            error: None,
+        });
+
+    app.handle_key(key(KeyCode::Char('a'))).await.unwrap();
+    assert_eq!(
+        app.batch.files[0].status,
+        metadata_tui::tui::screens::batch::BatchStatus::Complete
+    );
+    assert_eq!(app.batch.progress, 100.0);
+    assert!(!app.batch.is_processing);
+}
+
+#[tokio::test]
+async fn settings_movement_updates_selection() {
+    let mut app = app().await;
+    app.current_screen = Screen::Settings;
+
+    app.handle_key(key(KeyCode::Down)).await.unwrap();
+    assert_eq!(app.settings.list_state.borrow().selected(), Some(1));
+
+    app.handle_key(key(KeyCode::Up)).await.unwrap();
+    assert_eq!(app.settings.list_state.borrow().selected(), Some(0));
+}
+
+#[tokio::test]
+async fn file_analysis_scroll_clamps_at_floor() {
+    let mut app = app().await;
+    app.current_screen = Screen::FileAnalysis;
+    app.file_analysis.scroll = 0;
+
+    app.handle_key(key(KeyCode::Up)).await.unwrap();
+    assert_eq!(app.file_analysis.scroll, 0);
+}
+
+#[tokio::test]
+async fn dashboard_metadata_scroll_clamps_at_floor() {
+    let mut app = app().await;
+    app.dashboard.metadata_scroll = std::cell::RefCell::new(0);
+    app.focused_panel = FocusedPanel::Metadata;
+
+    app.handle_key(key(KeyCode::Up)).await.unwrap();
+    assert_eq!(*app.dashboard.metadata_scroll.borrow(), 0);
+
+    app.handle_key(key(KeyCode::Down)).await.unwrap();
+    assert_eq!(*app.dashboard.metadata_scroll.borrow(), 1);
+}
+
+#[tokio::test]
+async fn update_result_sets_history_and_status() {
+    use metadata_tui::hashing::FileHashes;
+
+    let mut app = app().await;
+    let result = metadata_tui::AnalysisResult {
+        file_info: metadata_tui::FileInfo {
+            path: std::path::PathBuf::from("/tmp/x.jpg"),
+            name: "x.jpg".to_string(),
+            extension: Some("jpg".to_string()),
+            mime_type: "image/jpeg".to_string(),
+            size: 2048,
+            created: None,
+            modified: None,
+            accessed: None,
+            dimensions: None,
+            format: Some("JPEG".to_string()),
+        },
+        metadata: None,
+        gps: None,
+        hashes: FileHashes {
+            sha256: "cd".repeat(32),
+            size: 2048,
+        },
+        analysis_notes: Vec::new(),
+        document: Default::default(),
+    };
+
+    app.update_result(result);
+    assert_eq!(app.history.len(), 1);
+    assert!(app.current_result.is_some());
+    assert_eq!(app.status, "Analysis complete");
+}
+
+#[tokio::test]
+async fn history_is_truncated_at_fifty() {
+    use metadata_tui::hashing::FileHashes;
+
+    let mut app = app().await;
+    for i in 0..60 {
+        let result = metadata_tui::AnalysisResult {
+            file_info: metadata_tui::FileInfo {
+                path: std::path::PathBuf::from(format!("/tmp/{i}.jpg")),
+                name: format!("{i}.jpg"),
+                extension: Some("jpg".to_string()),
+                mime_type: "image/jpeg".to_string(),
+                size: 1,
+                created: None,
+                modified: None,
+                accessed: None,
+                dimensions: None,
+                format: Some("JPEG".to_string()),
+            },
+            metadata: None,
+            gps: None,
+            hashes: FileHashes {
+                sha256: format!("{i:064x}"),
+                size: 1,
+            },
+            analysis_notes: Vec::new(),
+            document: Default::default(),
+        };
+        app.update_result(result);
+    }
+    assert_eq!(app.history.len(), 50);
+}
+
+#[tokio::test]
+async fn error_and_status_setters() {
+    let mut app = app().await;
+    app.set_error("boom".to_string());
+    assert_eq!(app.error.as_deref(), Some("boom"));
+    assert_eq!(app.status, "Error: boom");
+
+    app.set_status("all good".to_string());
+    assert_eq!(app.status, "all good");
+    assert!(app.error.is_some());
+}
+
+#[tokio::test]
+async fn every_screen_renders_without_panic() {
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let screens = [
+        Screen::Dashboard,
+        Screen::FileExplorer,
+        Screen::FileAnalysis,
+        Screen::Gps,
+        Screen::Batch,
+        Screen::Settings,
+        Screen::Help,
+        Screen::Compare,
+        Screen::Timeline,
+        Screen::Duplicates,
+        Screen::FormatInspector,
+    ];
+    let mut app = app().await;
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    for screen in screens {
+        app.current_screen = screen;
+        terminal.draw(|f| app.render(f)).unwrap();
+    }
+}

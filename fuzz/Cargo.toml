@@ -1,0 +1,31 @@
+[package]
+name = "metadata-tui-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.metadata-tui]
+path = ".."
+
+# Standalone workspace: keeps fuzz deps out of the main build.
+[workspace]
+
+[[bin]]
+name = "identify"
+path = "fuzz_targets/identify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extractor_headers"
+path = "fuzz_targets/extractor_headers.rs"
+test = false
+doc = false
+bench = false

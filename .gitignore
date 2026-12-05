@@ -1,0 +1,27 @@
+# Cargo
+target/
+Cargo.lock
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Test fixtures
+tests/fixtures/*.jpg
+tests/fixtures/*.png
+tests/fixtures/*.tiff
+tests/fixtures/*.webp
+tests/fixtures/*.pdf
+
+# Environment
+.env
+.env.local
