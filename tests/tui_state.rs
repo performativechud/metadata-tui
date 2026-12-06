@@ -326,6 +326,41 @@ async fn error_and_status_setters() {
 }
 
 #[tokio::test]
+async fn analysis_tab_change_resets_scroll() {
+    let mut app = app().await;
+    app.current_screen = Screen::FileAnalysis;
+
+    app.file_analysis.scroll = 40;
+    app.handle_key(key(KeyCode::Char('3'))).await.unwrap();
+    assert_eq!(app.file_analysis.scroll, 0);
+
+    app.file_analysis.scroll = 40;
+    app.handle_key(key(KeyCode::Right)).await.unwrap();
+    assert_eq!(app.file_analysis.scroll, 0);
+}
+
+#[tokio::test]
+async fn explorer_filter_mode_owns_typing() {
+    let mut app = app().await;
+    app.current_screen = Screen::FileExplorer;
+
+    app.handle_key(key(KeyCode::Char('/'))).await.unwrap();
+    assert!(app.file_explorer.filter_active);
+
+    for c in ['r', 'q', '?'] {
+        app.handle_key(key(KeyCode::Char(c))).await.unwrap();
+    }
+
+    assert!(app.running, "typing in the filter must not quit");
+    assert_eq!(app.current_screen, Screen::FileExplorer);
+    assert_eq!(app.file_explorer.filter, "rq?");
+
+    app.handle_key(key(KeyCode::Esc)).await.unwrap();
+    assert!(!app.file_explorer.filter_active);
+    assert!(app.file_explorer.filter.is_empty());
+}
+
+#[tokio::test]
 async fn every_screen_renders_without_panic() {
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -346,6 +381,100 @@ async fn every_screen_renders_without_panic() {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     for screen in screens {
         app.current_screen = screen;
+        terminal.draw(|f| app.render(f)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn settings_toggle_flips_config_value() {
+    use metadata_tui::tui::screens::settings::SettingId;
+
+    let mut app = app().await;
+    let index = app
+        .settings
+        .items
+        .iter()
+        .position(|i| i.id == SettingId::JsonPretty)
+        .expect("json pretty row");
+    app.settings.list_state.borrow_mut().select(Some(index));
+
+    let before = app.config.output.json_pretty;
+    let message = app.settings.toggle_selected(&mut app.config);
+    assert!(message.is_some());
+    assert_eq!(app.config.output.json_pretty, !before);
+
+    // The visible row must follow the config.
+    let row = &app.settings.items[index];
+    let expected = if app.config.output.json_pretty {
+        "Enabled"
+    } else {
+        "Disabled"
+    };
+    assert_eq!(row.value, expected);
+}
+
+#[tokio::test]
+async fn dashboard_opens_new_screens() {
+    let mut app = app().await;
+
+    app.handle_key(key(KeyCode::Char('t'))).await.unwrap();
+    assert_eq!(app.current_screen, Screen::Timeline);
+    app.handle_key(key(KeyCode::Esc)).await.unwrap();
+
+    app.handle_key(key(KeyCode::Char('u'))).await.unwrap();
+    assert_eq!(app.current_screen, Screen::Duplicates);
+    app.handle_key(key(KeyCode::Esc)).await.unwrap();
+
+    app.handle_key(key(KeyCode::Char('f'))).await.unwrap();
+    assert_eq!(app.current_screen, Screen::FormatInspector);
+    app.handle_key(key(KeyCode::Esc)).await.unwrap();
+
+    app.handle_key(key(KeyCode::Char('c'))).await.unwrap();
+    assert_eq!(app.current_screen, Screen::Compare);
+}
+
+#[tokio::test]
+async fn empty_hash_does_not_panic_on_analysis_screens() {
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let mut app = app().await;
+
+    // A file with hashes disabled leaves `sha256` empty.
+    let path = std::env::temp_dir().join("metadata-tui-empty-hash.png");
+    let result = metadata_tui::AnalysisResult {
+        file_info: metadata_tui::FileInfo {
+            path: path.clone(),
+            name: "empty.png".to_string(),
+            extension: Some("png".to_string()),
+            mime_type: "image/png".to_string(),
+            size: 0,
+            created: None,
+            modified: None,
+            accessed: None,
+            dimensions: None,
+            format: None,
+        },
+        metadata: None,
+        gps: None,
+        hashes: metadata_tui::hashing::FileHashes {
+            sha256: String::new(),
+            size: 0,
+        },
+        analysis_notes: vec![],
+        document: metadata_tui::model::MetadataDocument {
+            format: None,
+            fields: vec![],
+            diagnostics: vec![],
+        },
+    };
+    app.update_result(result);
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    for tab in 1..=5 {
+        app.current_screen = Screen::FileAnalysis;
+        app.handle_key(key(KeyCode::Char(char::from(b'0' + tab))))
+            .await
+            .unwrap();
         terminal.draw(|f| app.render(f)).unwrap();
     }
 }

@@ -19,39 +19,39 @@ use std::io;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-use app::{App, BackgroundTask};
+use app::{App, BackgroundTask, BatchFileOutcome};
+
+/// Restores the terminal on drop, including early returns and panics.
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+    }
+}
 
 /// Run the TUI application
 pub async fn run(config: AppConfig) -> Result<()> {
-    // Set up terminal
-    execute!(io::stdout(), EnterAlternateScreen)?;
-    enable_raw_mode()?;
-
-    let mut stdout = io::stdout();
-    execute!(stdout, crossterm::cursor::Hide)?;
-
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-
-    // Create application
+    // Build state before touching the terminal so startup errors leave it untouched.
     let mut app = App::new(config).await?;
 
-    // Set up background task channel
     let (tx, mut rx) = mpsc::unbounded_channel::<BackgroundTask>();
     app.set_task_sender(tx);
 
-    // Initialize file explorer
     let cwd = std::env::current_dir();
     app.file_explorer.init(Some(cwd?)).await.ok();
 
-    // Main loop
-    let result = run_event_loop(&mut terminal, &mut app, &mut rx).await;
+    let _guard = TerminalGuard;
 
-    // Restore terminal
-    disable_raw_mode()?;
-    execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show)?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    enable_raw_mode()?;
+    execute!(io::stdout(), crossterm::cursor::Hide)?;
 
-    result
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+
+    run_event_loop(&mut terminal, &mut app, &mut rx).await
 }
 
 /// Run the main event loop
@@ -130,15 +130,87 @@ async fn handle_background_task(app: &mut App, task: BackgroundTask) {
             }
         },
         BackgroundTask::BatchAnalyze(paths) => {
-            app.set_status(format!("Batch analyzing {} files...", paths.len()));
-            let results = crate::analyze_batch(&paths, &app.config, None)
-                .await
-                .unwrap_or_default();
-            app.batch.results = results.clone();
-            app.batch.progress = 100.0;
+            // Analyze off the event loop so input stays responsive.
+            let Some(sender) = app.task_sender.clone() else {
+                app.batch.is_processing = false;
+                app.set_error("No task channel for batch".to_string());
+                return;
+            };
+            let config = app.config.clone();
+            let total = paths.len();
+
+            tokio::spawn(async move {
+                for (i, path) in paths.into_iter().enumerate() {
+                    let label = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    let _ = sender.send(BackgroundTask::BatchProgress {
+                        done: i,
+                        total,
+                        file: label.clone(),
+                    });
+                    let outcome = match crate::analyze_file(&path, &config).await {
+                        Ok(result) => Ok(result),
+                        Err(e) => Err(format!("{}", e)),
+                    };
+                    if sender
+                        .send(BackgroundTask::BatchFileDone(Box::new(
+                            crate::tui::app::BatchFileOutcome {
+                                path: path.clone(),
+                                outcome,
+                            },
+                        )))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    let _ = sender.send(BackgroundTask::BatchProgress {
+                        done: i + 1,
+                        total,
+                        file: label,
+                    });
+                }
+                let _ = sender.send(BackgroundTask::BatchFinished);
+            });
+        }
+        BackgroundTask::BatchProgress { done, total, file } => {
+            if total > 0 {
+                app.batch.progress = (done as f64 / total as f64) * 100.0;
+            }
+            app.batch.current_file = file;
+            app.set_status(format!("Analyzing {}/{}...", done, total));
+        }
+        BackgroundTask::BatchFileDone(done) => {
+            let BatchFileOutcome { path, outcome } = *done;
+            let file = app.batch.files.iter_mut().find(|f| f.path == path);
+            match outcome {
+                Ok(result) => {
+                    if let Some(file) = file {
+                        file.status = crate::tui::screens::batch::BatchStatus::Complete;
+                        file.result = Some(result.clone());
+                    }
+                    app.batch.results.push(result);
+                }
+                Err(message) => {
+                    if let Some(file) = file {
+                        file.status = crate::tui::screens::batch::BatchStatus::Error;
+                        file.error = Some(message.clone());
+                    }
+                    app.batch.errors.push((path, message));
+                }
+            }
+        }
+        BackgroundTask::BatchFinished => {
             app.batch.is_processing = false;
-            app.current_result = results.into_iter().next();
-            app.set_status(format!("Batch complete: {} files", app.batch.results.len()));
+            if !app.batch.results.is_empty() {
+                app.current_result = app.batch.results.first().cloned();
+            }
+            app.set_status(format!(
+                "Batch complete: {} files, {} errors",
+                app.batch.results.len(),
+                app.batch.errors.len()
+            ));
         }
         BackgroundTask::ReverseGeocode(lat, lon) => {
             if app.config.geocoding.enabled {

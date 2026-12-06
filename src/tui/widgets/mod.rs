@@ -1,19 +1,48 @@
 //! TUI widgets
 
-pub mod file_list;
-pub mod gps_panel;
-pub mod metadata_table;
-pub mod shortcut_bar;
 pub mod status_bar;
 
-pub use file_list::FileList;
-pub use gps_panel::GpsPanel;
-pub use metadata_table::MetadataTable;
-pub use shortcut_bar::ShortcutBar;
 pub use status_bar::StatusBar;
 
-use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
+use crate::tui::theme::Theme;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph};
+
+/// Borderless section header with a focus marker.
+pub fn section_block(title: impl Into<String>, focused: bool, theme: &Theme) -> Block<'static> {
+    let (prefix, prefix_style, title_style) = if focused {
+        ("▍ ", theme.accent_text(), theme.section_focused())
+    } else {
+        ("  ", theme.muted_text(), theme.section())
+    };
+
+    Block::default()
+        .title(Line::from(vec![
+            Span::styled(prefix, prefix_style),
+            Span::styled(title.into(), title_style),
+        ]))
+        .style(theme.panel())
+}
+
+/// Aligned label/value line.
+pub fn kv_line(label: &str, value: impl Into<String>, theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("  {:<14}", label), theme.muted_text()),
+        Span::styled(value.into(), theme.text()),
+    ])
+}
+
+/// Convert a `Key: value` summary into aligned label/value lines.
+pub fn summary_lines(content: &str, theme: &Theme) -> Vec<Line<'static>> {
+    content
+        .lines()
+        .map(|line| match line.split_once(": ") {
+            Some((key, value)) => kv_line(key.trim(), value.to_string(), theme),
+            None if line.is_empty() => Line::default(),
+            None => Line::from(Span::styled(format!("  {}", line), theme.muted_text())),
+        })
+        .collect()
+}
 
 /// Build a [`Paragraph`] whose visible content starts at line `offset`.
 ///

@@ -47,11 +47,15 @@ impl FileHashes {
 
     /// Format hash for display (truncated)
     pub fn format_short(&self) -> String {
-        format!(
-            "{}...{}",
-            &self.sha256[..8],
-            &self.sha256[self.sha256.len() - 8..]
-        )
+        if self.sha256.len() < 16 {
+            self.sha256.clone()
+        } else {
+            format!(
+                "{}...{}",
+                &self.sha256[..8],
+                &self.sha256[self.sha256.len() - 8..]
+            )
+        }
     }
 }
 
@@ -83,4 +87,18 @@ where
     let sha256 = hex::encode(hash);
 
     Ok(FileHashes { sha256, size })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileHashes;
+
+    #[test]
+    fn format_short_handles_uncomputed_hash() {
+        let hashes = FileHashes {
+            sha256: String::new(),
+            size: 0,
+        };
+        assert_eq!(hashes.format_short(), "");
+    }
 }

@@ -7,13 +7,15 @@ use crate::tui::{
         TimelineScreen,
     },
     theme::Theme,
-    widgets::{ShortcutBar, StatusBar},
+    widgets::StatusBar,
 };
 use crate::{AnalysisResult, AppConfig};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout, Margin, Rect},
+    text::{Line, Span},
+    widgets::{Block, Paragraph},
     Frame,
 };
 use std::path::PathBuf;
@@ -69,11 +71,28 @@ pub struct App {
     pub help: HelpScreen,
 }
 
+/// Result of one batch file, boxed to keep the task enum small.
+#[derive(Debug)]
+pub struct BatchFileOutcome {
+    pub path: PathBuf,
+    pub outcome: std::result::Result<AnalysisResult, String>,
+}
+
 /// Background tasks
 #[derive(Debug)]
 pub enum BackgroundTask {
     AnalyzeFile(PathBuf),
     BatchAnalyze(Vec<PathBuf>),
+    /// One batch file finished; sent from the spawned batch worker.
+    BatchFileDone(Box<BatchFileOutcome>),
+    /// Progress tick from the batch worker.
+    BatchProgress {
+        done: usize,
+        total: usize,
+        file: String,
+    },
+    /// The batch worker sent its last message.
+    BatchFinished,
     ReverseGeocode(f64, f64),
     LoadDirectory(PathBuf),
 }
@@ -94,6 +113,25 @@ pub enum Screen {
     FormatInspector,
 }
 
+impl Screen {
+    /// Short screen name shown in the header
+    pub fn label(self) -> &'static str {
+        match self {
+            Screen::Dashboard => "dashboard",
+            Screen::FileExplorer => "explorer",
+            Screen::FileAnalysis => "analysis",
+            Screen::Gps => "location",
+            Screen::Batch => "batch",
+            Screen::Settings => "settings",
+            Screen::Help => "help",
+            Screen::Compare => "compare",
+            Screen::Timeline => "timeline",
+            Screen::Duplicates => "duplicates",
+            Screen::FormatInspector => "formats",
+        }
+    }
+}
+
 /// Focused panel
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusedPanel {
@@ -107,7 +145,11 @@ pub enum FocusedPanel {
 impl App {
     /// Create a new application instance
     pub async fn new(config: AppConfig) -> Result<Self> {
-        let theme = Theme::default();
+        let theme = if config.theme.name == "high_contrast" {
+            Theme::high_contrast()
+        } else {
+            Theme::default()
+        };
         let file_explorer = FileExplorerScreen::new();
         let dashboard = DashboardScreen::new();
         let file_analysis = FileAnalysisScreen::new();
@@ -115,10 +157,10 @@ impl App {
         let batch = BatchScreen::new();
         let settings = SettingsScreen::new(&config);
         let help = HelpScreen::new();
-        let compare = CompareScreen;
-        let timeline = TimelineScreen;
-        let duplicates = DuplicatesScreen { duplicates: vec![] };
-        let format_inspector = FormatInspectorScreen { metadata: vec![] };
+        let compare = CompareScreen::new();
+        let timeline = TimelineScreen::new();
+        let duplicates = DuplicatesScreen::new();
+        let format_inspector = FormatInspectorScreen::new();
 
         Ok(Self {
             config,
@@ -154,7 +196,21 @@ impl App {
 
     /// Handle a key event
     pub async fn handle_key(&mut self, key: KeyEvent) -> Result<()> {
-        // Global shortcuts
+        // Filter input owns the keyboard so typing cannot trigger global shortcuts.
+        if self.current_screen == Screen::FileExplorer && self.file_explorer.filter_active {
+            FileExplorerScreen::handle_key(key, self).await?;
+            return Ok(());
+        }
+        // An inactive filter still reserves Esc for clearing it.
+        if self.current_screen == Screen::FileExplorer
+            && key.code == KeyCode::Esc
+            && !self.file_explorer.filter.is_empty()
+        {
+            FileExplorerScreen::handle_key(key, self).await?;
+            return Ok(());
+        }
+
+        // Global shortcuts. Screen-specific keys below take precedence where noted.
         match (key.code, key.modifiers) {
             (KeyCode::Char('q'), KeyModifiers::NONE) => {
                 self.running = false;
@@ -176,32 +232,42 @@ impl App {
                 self.cycle_focus_backward();
                 return Ok(());
             }
-            (KeyCode::Char('r'), KeyModifiers::NONE) => {
+            (KeyCode::F(1), _) => {
+                self.current_screen = Screen::Help;
+                return Ok(());
+            }
+            (KeyCode::Char('r'), KeyModifiers::NONE)
+                if self.current_screen != Screen::FileExplorer =>
+            {
                 if let Some(ref path) = self.selected_file {
                     self.request_analysis(path.clone()).await;
                 }
                 return Ok(());
             }
-            (KeyCode::Char('g'), KeyModifiers::NONE) => {
+            // `g` is "open map" on the location screen.
+            (KeyCode::Char('g'), KeyModifiers::NONE) if self.current_screen != Screen::Gps => {
                 if self.current_result.is_some() {
                     self.current_screen = Screen::Gps;
                 }
                 return Ok(());
             }
-            (KeyCode::Char('h'), KeyModifiers::NONE) => {
+            // `h` is "hash tab" in analysis and "hidden files" in the explorer.
+            (KeyCode::Char('h'), KeyModifiers::NONE)
+                if !matches!(
+                    self.current_screen,
+                    Screen::FileAnalysis | Screen::FileExplorer
+                ) =>
+            {
                 if self.current_result.is_some() {
                     self.current_screen = Screen::FileAnalysis;
                 }
                 return Ok(());
             }
-            (KeyCode::Char('o'), KeyModifiers::NONE) => {
+            // `o` is "open map" on the location screen.
+            (KeyCode::Char('o'), KeyModifiers::NONE) if self.current_screen != Screen::Gps => {
                 if let Some(ref path) = self.selected_file {
                     self.open_file(path).await;
                 }
-                return Ok(());
-            }
-            (KeyCode::F(1), _) => {
-                self.current_screen = Screen::Help;
                 return Ok(());
             }
             _ => {}
@@ -250,20 +316,8 @@ impl App {
     /// Handle escape key
     fn handle_escape(&mut self) {
         match self.current_screen {
-            Screen::FileAnalysis
-            | Screen::Gps
-            | Screen::Batch
-            | Screen::Settings
-            | Screen::Help => {
-                self.current_screen = Screen::Dashboard;
-            }
-            Screen::FileExplorer => {
-                self.current_screen = Screen::Dashboard;
-            }
-            Screen::Dashboard => {
-                self.running = false;
-            }
-            _ => {}
+            Screen::Dashboard => self.running = false,
+            _ => self.current_screen = Screen::Dashboard,
         }
     }
 
@@ -291,10 +345,11 @@ impl App {
 
     /// Request file analysis
     pub async fn request_analysis(&mut self, path: PathBuf) {
-        self.status = format!(
-            "Analyzing {}...",
-            path.file_name().unwrap().to_string_lossy()
-        );
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.status = format!("Analyzing {}...", name);
         if let Some(ref sender) = self.task_sender {
             let _ = sender.send(BackgroundTask::AnalyzeFile(path));
         }
@@ -313,6 +368,10 @@ impl App {
         if self.history.len() > 50 {
             self.history.truncate(50);
         }
+        self.file_analysis.scroll = 0;
+        self.gps.scroll = 0;
+        *self.dashboard.metadata_scroll.borrow_mut() = 0;
+        *self.dashboard.gps_scroll.borrow_mut() = 0;
         self.status = "Analysis complete".to_string();
         self.error = None;
     }
@@ -333,136 +392,127 @@ impl App {
         let area = frame.area();
         self.terminal_size = area;
 
-        // Main layout
+        // Paint the canvas once so no terminal background shows through.
+        frame.render_widget(Block::default().style(self.theme.canvas()), area);
+
+        let inner = area.inner(Margin {
+            horizontal: 1,
+            vertical: 0,
+        });
+
         let main_chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3), // Header
+                Constraint::Length(1), // Header
+                Constraint::Length(1), // Rule
                 Constraint::Min(0),    // Content
-                Constraint::Length(1), // Status bar
-                Constraint::Length(1), // Shortcuts
+                Constraint::Length(1), // Footer
             ])
-            .split(area);
+            .split(inner);
 
-        // Render header
         self.render_header(frame, main_chunks[0]);
+        self.render_rule(frame, main_chunks[1]);
 
         // Render content based on current screen
         match self.current_screen {
             Screen::Dashboard => {
-                DashboardScreen::render(frame, main_chunks[1], self);
+                DashboardScreen::render(frame, main_chunks[2], self);
             }
             Screen::FileExplorer => {
-                FileExplorerScreen::render(frame, main_chunks[1], self);
+                FileExplorerScreen::render(frame, main_chunks[2], self);
             }
             Screen::FileAnalysis => {
-                FileAnalysisScreen::render(frame, main_chunks[1], self);
+                FileAnalysisScreen::render(frame, main_chunks[2], self);
             }
             Screen::Gps => {
-                GpsScreen::render(frame, main_chunks[1], self);
+                GpsScreen::render(frame, main_chunks[2], self);
             }
             Screen::Batch => {
-                BatchScreen::render(frame, main_chunks[1], self);
+                BatchScreen::render(frame, main_chunks[2], self);
             }
             Screen::Settings => {
-                SettingsScreen::render(frame, main_chunks[1], self);
+                SettingsScreen::render(frame, main_chunks[2], self);
             }
             Screen::Compare => {
-                self.compare.render(frame, main_chunks[1], self);
+                self.compare.render(frame, main_chunks[2], self);
             }
             Screen::Timeline => {
-                self.timeline.render(frame, main_chunks[1], self);
+                self.timeline.render(frame, main_chunks[2], self);
             }
             Screen::Duplicates => {
-                self.duplicates.render(frame, main_chunks[1], self);
+                self.duplicates.render(frame, main_chunks[2], self);
             }
             Screen::FormatInspector => {
-                self.format_inspector.render(frame, main_chunks[1], self);
+                self.format_inspector.render(frame, main_chunks[2], self);
             }
             Screen::Help => {
-                self.help.render(frame, main_chunks[1], self);
+                self.help.render(frame, main_chunks[2], self);
             }
         }
 
-        // Render status bar
-        let status_bar = StatusBar::new(&self.status, self.error.as_deref(), &self.theme);
-        frame.render_widget(status_bar, main_chunks[2]);
-
-        // Render shortcut bar
+        // Status message + contextual keys on one line.
         let shortcuts = self.get_shortcuts();
-        let shortcut_bar = ShortcutBar::new(&shortcuts, &self.theme);
-        frame.render_widget(shortcut_bar, main_chunks[3]);
+        let status_bar =
+            StatusBar::new(&self.status, self.error.as_deref(), &shortcuts, &self.theme);
+        frame.render_widget(status_bar, main_chunks[3]);
     }
 
-    /// Render header
+    /// Render the one-line header
     fn render_header(&self, frame: &mut Frame, area: Rect) {
-        use ratatui::layout::Alignment;
-        use ratatui::widgets::Paragraph;
+        let line = Line::from(vec![
+            Span::styled("metadata", self.theme.title_text()),
+            Span::styled(" tui", self.theme.muted_text()),
+            Span::styled("   ", self.theme.dim_text()),
+            Span::styled(self.current_screen.label(), self.theme.subtitle_text()),
+        ]);
 
-        let title = Paragraph::new("METADATA-TUI")
-            .style(self.theme.title_text())
-            .alignment(Alignment::Left);
-
-        let subtitle = Paragraph::new("METADATA INTELLIGENCE & DIGITAL FORENSICS")
-            .style(self.theme.subtitle_text())
-            .alignment(Alignment::Right);
-
-        let header_layout = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(area);
-
-        frame.render_widget(title, header_layout[0]);
-        frame.render_widget(subtitle, header_layout[1]);
+        let paragraph = Paragraph::new(line).style(self.theme.canvas());
+        frame.render_widget(paragraph, area);
     }
 
-    /// Get contextual shortcuts
+    /// Render the thin rule under the header
+    fn render_rule(&self, frame: &mut Frame, area: Rect) {
+        let rule = "─".repeat(area.width as usize);
+        let paragraph = Paragraph::new(rule).style(self.theme.rule());
+        frame.render_widget(paragraph, area);
+    }
+
+    /// Get contextual shortcuts (kept short; full list lives in Help)
     fn get_shortcuts(&self) -> Vec<(&'static str, &'static str)> {
-        let mut shortcuts = vec![
-            ("↑↓", "Navigate"),
-            ("Tab", "Switch panel"),
-            ("Enter", "Select"),
-            ("Esc", "Back"),
-            ("?", "Help"),
-            ("q", "Quit"),
-        ];
-
         match self.current_screen {
-            Screen::Dashboard => {
-                shortcuts.extend([
-                    ("/", "Search"),
-                    ("e", "Explorer"),
-                    ("b", "Batch"),
-                    ("s", "Settings"),
-                ]);
+            Screen::Dashboard => vec![
+                ("↑↓", "move"),
+                ("Tab", "pane"),
+                ("e", "explore"),
+                ("c", "compare"),
+                ("t", "timeline"),
+                ("?", "help"),
+            ],
+            Screen::FileExplorer => vec![
+                ("↑↓", "move"),
+                ("Enter", "open"),
+                ("/", "filter"),
+                ("a", "analyze"),
+                ("?", "help"),
+            ],
+            Screen::FileAnalysis => vec![
+                ("←→", "tabs"),
+                ("g", "location"),
+                ("r", "refresh"),
+                ("?", "help"),
+            ],
+            Screen::Gps => vec![("d", "dms"), ("o", "map"), ("c", "copy"), ("?", "help")],
+            Screen::Batch => vec![
+                ("a", "analyze"),
+                ("c", "clear"),
+                ("r", "retry"),
+                ("?", "help"),
+            ],
+            Screen::Settings => vec![("↑↓", "move"), ("Enter", "toggle"), ("Esc", "back")],
+            Screen::Help => vec![("Esc", "close"), ("↑↓", "scroll")],
+            Screen::Compare | Screen::Timeline | Screen::Duplicates | Screen::FormatInspector => {
+                vec![("↑↓", "scroll"), ("Esc", "back"), ("?", "help")]
             }
-            Screen::FileExplorer => {
-                shortcuts.extend([
-                    ("←", "Up dir"),
-                    ("→", "Enter dir"),
-                    ("Space", "Select"),
-                    ("a", "Analyze"),
-                ]);
-            }
-            Screen::FileAnalysis => {
-                shortcuts.extend([("g", "GPS"), ("h", "Hash"), ("c", "Copy hash")]);
-            }
-            Screen::Gps => {
-                shortcuts.extend([("c", "Copy coords"), ("o", "Open map")]);
-            }
-            Screen::Batch => {
-                shortcuts.extend([("Space", "Toggle"), ("a", "Analyze all"), ("x", "Clear")]);
-            }
-            Screen::Settings => {
-                shortcuts.extend([("t", "Theme"), ("g", "Geocoding")]);
-            }
-            Screen::Help => {
-                shortcuts.clear();
-                shortcuts.extend([("Esc", "Close"), ("↑↓", "Scroll")]);
-            }
-            _ => {}
         }
-
-        shortcuts
     }
 }

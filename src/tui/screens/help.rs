@@ -1,11 +1,12 @@
 //! Help screen
 
 use crate::tui::app::App;
+use crate::tui::widgets::section_block;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Rect},
-    widgets::{Block, Borders, Cell, Row, Table, TableState},
+    widgets::{Cell, Row, Table, TableState},
     Frame,
 };
 
@@ -51,23 +52,23 @@ impl HelpScreen {
         let theme = &app.theme;
 
         let rows = vec![
-            ("↑↓", "Navigate / Scroll"),
-            ("←→", "Previous / Next tab or directory"),
-            ("Enter", "Select / Open / Analyze"),
-            ("Space", "Toggle multi-select (explorer, batch)"),
+            ("↑↓", "Navigate / scroll"),
+            ("←→", "Previous / next tab or directory"),
+            ("Enter", "Select / open"),
+            ("Space", "Toggle multi-select (explorer)"),
             ("Tab / Shift+Tab", "Switch focused panel"),
-            ("/", "Search / Filter files"),
+            ("/", "Filter files (Esc clears)"),
             ("?", "This help"),
             ("q", "Quit application"),
-            ("Esc", "Go back / Close"),
-            ("r", "Refresh / Reanalyze"),
-            ("o", "Open file / Open location in map"),
-            ("g", "GPS detail / Google Maps"),
-            ("h", "Hash detail / Show hidden files"),
-            ("d", "Toggle DMS/Decimal (GPS screen)"),
+            ("Esc", "Go back / close"),
+            ("r", "Refresh / reanalyze"),
+            ("o", "Open file"),
+            ("g", "Location detail / map"),
+            ("h", "Hash tab / hidden files"),
+            ("d", "Toggle DMS / decimal (location)"),
             ("c", "Copy coordinates / hash"),
-            ("a", "Analyze selected (explorer, batch)"),
-            ("e / b / s", "Explorer / Batch / Settings (dashboard)"),
+            ("a", "Analyze selected file"),
+            ("e / b / s", "Explorer / batch / settings"),
             ("1-5", "Switch analysis tab"),
             ("Home / End", "Jump to top / bottom"),
         ];
@@ -76,24 +77,15 @@ impl HelpScreen {
             .iter()
             .map(|(key, action)| {
                 Row::new(vec![
-                    Cell::new(format!("{:<14}", key)).style(theme.highlight_text()),
-                    Cell::new(action.to_string()).style(theme.text()),
+                    Cell::new(*key).style(theme.highlight_text()),
+                    Cell::new(*action).style(theme.text()),
                 ])
             })
             .collect();
 
-        let table = Table::new(table_rows, [Constraint::Length(16), Constraint::Min(0)])
-            .block(
-                Block::default()
-                    .title(" KEYBOARD SHORTCUTS ")
-                    .borders(Borders::ALL)
-                    .border_style(theme.border_focused())
-                    .style(theme.panel()),
-            )
-            .header(Row::new(vec![
-                Cell::new("Key").style(theme.table_header()),
-                Cell::new("Action").style(theme.table_header()),
-            ]))
+        let table = Table::new(table_rows, [Constraint::Length(18), Constraint::Min(0)])
+            .column_spacing(2)
+            .block(section_block("Keyboard shortcuts", false, theme))
             .style(theme.text());
 
         let mut table_state = TableState::new().with_offset(app.help.scroll as usize);

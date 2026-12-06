@@ -25,3 +25,6 @@ tests/fixtures/*.pdf
 # Environment
 .env
 .env.local
+
+# Serena MCP workspace
+.serena/

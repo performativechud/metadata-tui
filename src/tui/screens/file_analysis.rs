@@ -1,13 +1,15 @@
 //! File analysis detail screen
 
 use crate::tui::app::{App, Screen};
-use crate::tui::widgets::scrolled_paragraph;
+use crate::tui::theme::Theme;
+use crate::tui::widgets::{kv_line, scrolled_paragraph, section_block, summary_lines};
 use crate::AnalysisResult;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    widgets::{Block, Borders, Paragraph, Tabs, Wrap},
+    text::{Line, Span},
+    widgets::{Paragraph, Wrap},
     Frame,
 };
 
@@ -65,19 +67,19 @@ impl FileAnalysisScreen {
                 app.file_analysis.next_tab();
             }
             (KeyCode::Char('1'), KeyModifiers::NONE) => {
-                app.file_analysis.active_tab = AnalysisTab::Overview;
+                app.file_analysis.select_tab(AnalysisTab::Overview);
             }
             (KeyCode::Char('2'), KeyModifiers::NONE) => {
-                app.file_analysis.active_tab = AnalysisTab::Exif;
+                app.file_analysis.select_tab(AnalysisTab::Exif);
             }
             (KeyCode::Char('3'), KeyModifiers::NONE) => {
-                app.file_analysis.active_tab = AnalysisTab::Gps;
+                app.file_analysis.select_tab(AnalysisTab::Gps);
             }
             (KeyCode::Char('4'), KeyModifiers::NONE) => {
-                app.file_analysis.active_tab = AnalysisTab::Hash;
+                app.file_analysis.select_tab(AnalysisTab::Hash);
             }
             (KeyCode::Char('5'), KeyModifiers::NONE) => {
-                app.file_analysis.active_tab = AnalysisTab::Notes;
+                app.file_analysis.select_tab(AnalysisTab::Notes);
             }
             (KeyCode::Char('g'), KeyModifiers::NONE) => {
                 if app
@@ -90,15 +92,19 @@ impl FileAnalysisScreen {
                 }
             }
             (KeyCode::Char('h'), KeyModifiers::NONE) => {
-                app.file_analysis.active_tab = AnalysisTab::Hash;
+                app.file_analysis.select_tab(AnalysisTab::Hash);
             }
             (KeyCode::Char('c'), KeyModifiers::NONE) => {
                 if let Some(ref result) = app.current_result {
                     // Copy hash to clipboard (would need clipboard integration)
-                    app.set_status(format!(
-                        "Copied SHA-256: {}...",
-                        &result.hashes.sha256[..16]
-                    ));
+                    if result.hashes.sha256.is_empty() {
+                        app.set_status("Hash not computed".to_string());
+                    } else {
+                        app.set_status(format!(
+                            "Copied SHA-256: {}...",
+                            &result.hashes.sha256[..16.min(result.hashes.sha256.len())]
+                        ));
+                    }
                 }
             }
             (KeyCode::Char('r'), KeyModifiers::NONE) => {
@@ -111,66 +117,64 @@ impl FileAnalysisScreen {
         Ok(())
     }
 
+    fn select_tab(&mut self, tab: AnalysisTab) {
+        self.active_tab = tab;
+        self.scroll = 0;
+    }
+
     fn prev_tab(&mut self) {
-        self.active_tab = match self.active_tab {
+        let tab = match self.active_tab {
             AnalysisTab::Overview => AnalysisTab::Notes,
             AnalysisTab::Exif => AnalysisTab::Overview,
             AnalysisTab::Gps => AnalysisTab::Exif,
             AnalysisTab::Hash => AnalysisTab::Gps,
             AnalysisTab::Notes => AnalysisTab::Hash,
         };
+        self.select_tab(tab);
     }
 
     fn next_tab(&mut self) {
-        self.active_tab = match self.active_tab {
+        let tab = match self.active_tab {
             AnalysisTab::Overview => AnalysisTab::Exif,
             AnalysisTab::Exif => AnalysisTab::Gps,
             AnalysisTab::Gps => AnalysisTab::Hash,
             AnalysisTab::Hash => AnalysisTab::Notes,
             AnalysisTab::Notes => AnalysisTab::Overview,
         };
+        self.select_tab(tab);
     }
 
     /// Render the file analysis screen
     pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Metadata;
 
         let result = match &app.current_result {
             Some(r) => r,
             None => {
-                let paragraph = Paragraph::new("No file selected for analysis")
-                    .block(
-                        Block::default()
-                            .title(" FILE ANALYSIS ")
-                            .borders(Borders::ALL)
-                            .border_style(if is_focused {
-                                theme.border_focused()
-                            } else {
-                                theme.border_normal()
-                            })
-                            .style(theme.panel()),
-                    )
-                    .style(theme.muted_text())
-                    .wrap(Wrap { trim: true });
+                let paragraph = Paragraph::new(vec![
+                    Line::default(),
+                    Line::from(Span::styled("  No file selected", theme.muted_text())),
+                    Line::from(Span::styled(
+                        "  Analyze a file to inspect it",
+                        theme.dim_text(),
+                    )),
+                ])
+                .block(section_block("Analysis", false, theme));
                 frame.render_widget(paragraph, area);
                 return;
             }
         };
 
-        // Layout with tabs
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3), // Tabs
+                Constraint::Length(1), // Tabs
                 Constraint::Min(0),    // Content
             ])
             .split(area);
 
-        // Render tabs
         app.file_analysis.render_tabs(frame, chunks[0], app);
 
-        // Render content based on active tab
         match app.file_analysis.active_tab {
             AnalysisTab::Overview => app
                 .file_analysis
@@ -186,111 +190,126 @@ impl FileAnalysisScreen {
 
     fn render_tabs(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Metadata;
+        let titles = ["Overview", "EXIF", "GPS", "Hash", "Notes"];
 
-        let titles = vec!["Overview", "EXIF", "GPS", "Hash", "Notes"];
-        let tabs = Tabs::new(titles)
-            .block(
-                Block::default()
-                    .borders(Borders::BOTTOM)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
-            .style(theme.muted_text())
-            .highlight_style(theme.selected())
-            .select(self.active_tab as usize)
-            .divider(" | ");
+        let mut spans = Vec::new();
+        for (i, title) in titles.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled("   ", theme.dim_text()));
+            }
+            let style = if i == self.active_tab as usize {
+                theme.tab_active()
+            } else {
+                theme.tab_inactive()
+            };
+            spans.push(Span::styled((*title).to_string(), style));
+        }
 
-        frame.render_widget(tabs, area);
+        let paragraph = Paragraph::new(Line::from(spans)).style(theme.canvas());
+        frame.render_widget(paragraph, area);
     }
 
     fn render_overview(&self, frame: &mut Frame, area: Rect, result: &AnalysisResult, app: &App) {
         let theme = &app.theme;
         let info = &result.file_info;
 
-        let mut content = String::new();
-        content.push_str(&format!("File: {}\n", info.name));
-        content.push_str(&format!("Path: {}\n", info.path.display()));
-        content.push_str(&format!("Format: {}\n", info.mime_type));
-        content.push_str(&format!(
-            "Size: {} ({:.2} MB)\n",
-            crate::utils::format_size(info.size),
-            info.size as f64 / 1_048_576.0
+        let mut lines = vec![heading("File", theme)];
+        lines.push(kv_line("name", info.name.clone(), theme));
+        lines.push(kv_line("path", info.path.display().to_string(), theme));
+        lines.push(kv_line("format", info.mime_type.clone(), theme));
+        lines.push(kv_line(
+            "size",
+            format!(
+                "{} ({:.2} MB)",
+                crate::utils::format_size(info.size),
+                info.size as f64 / 1_048_576.0
+            ),
+            theme,
         ));
 
         if let Some((w, h)) = info.dimensions {
-            content.push_str(&format!("Dimensions: {}x{}\n", w, h));
-            content.push_str(&format!(
-                "Megapixels: {:.1}\n",
-                (w * h) as f64 / 1_000_000.0
+            lines.push(kv_line("dimensions", format!("{}×{}", w, h), theme));
+            lines.push(kv_line(
+                "megapixels",
+                format!("{:.1}", (w * h) as f64 / 1_000_000.0),
+                theme,
             ));
         }
 
-        content.push('\n');
-        content.push_str("Filesystem Timestamps:\n");
+        lines.push(Line::default());
+        lines.push(heading("Timestamps", theme));
         if let Some(created) = info.created {
-            content.push_str(&format!(
-                "  Created:  {}\n",
-                created.format("%Y-%m-%d %H:%M:%S UTC")
+            lines.push(kv_line(
+                "created",
+                created.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+                theme,
             ));
         }
         if let Some(modified) = info.modified {
-            content.push_str(&format!(
-                "  Modified: {}\n",
-                modified.format("%Y-%m-%d %H:%M:%S UTC")
+            lines.push(kv_line(
+                "modified",
+                modified.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+                theme,
             ));
         }
         if let Some(accessed) = info.accessed {
-            content.push_str(&format!(
-                "  Accessed: {}\n",
-                accessed.format("%Y-%m-%d %H:%M:%S UTC")
+            lines.push(kv_line(
+                "accessed",
+                accessed.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+                theme,
             ));
         }
 
         if let Some(ref meta) = result.metadata {
-            content.push('\n');
-            content.push_str("Camera Information:\n");
+            lines.push(Line::default());
+            lines.push(heading("Camera", theme));
             if let Some(ref make) = meta.make {
-                content.push_str(&format!("  Make: {}\n", make));
+                lines.push(kv_line("make", make.clone(), theme));
             }
             if let Some(ref model) = meta.model {
-                content.push_str(&format!("  Model: {}\n", model));
+                lines.push(kv_line("model", model.clone(), theme));
             }
             if let Some(ref lens) = meta.lens {
-                content.push_str(&format!("  Lens: {}\n", lens));
+                lines.push(kv_line("lens", lens.clone(), theme));
             }
             if let Some(ref software) = meta.software {
-                content.push_str(&format!("  Software: {}\n", software));
+                lines.push(kv_line("software", software.clone(), theme));
             }
             if let Some(dt) = meta.datetime_original {
-                content.push_str(&format!(
-                    "  Date Taken: {}\n",
-                    dt.format("%Y-%m-%d %H:%M:%S")
+                lines.push(kv_line(
+                    "date taken",
+                    dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+                    theme,
                 ));
             }
         }
 
-        content.push('\n');
-        content.push_str("GPS Status: ");
+        lines.push(Line::default());
+        lines.push(heading("Location", theme));
         if let Some(ref gps) = result.gps {
             if gps.has_coordinates() {
-                content.push_str(&format!("Available ({})\n", gps.format_decimal()));
+                lines.push(kv_line("coordinates", gps.format_decimal(), theme));
             } else {
-                content.push_str("Not available\n");
+                lines.push(kv_line("coordinates", "not available", theme));
             }
         } else {
-            content.push_str("Not available\n");
+            lines.push(kv_line("coordinates", "not available", theme));
         }
 
-        content.push_str(&format!("\nSHA-256: {}\n", result.hashes.sha256));
+        lines.push(Line::default());
+        lines.push(heading("Integrity", theme));
+        let sha = &result.hashes.sha256;
+        let sha_display = if sha.is_empty() {
+            "not computed".to_string()
+        } else {
+            format!("{}…", &sha[..16.min(sha.len())])
+        };
+        lines.push(kv_line("sha256", sha_display, theme));
 
-        let paragraph = scrolled_paragraph(&content, self.scroll)
-            .block(Block::default().borders(Borders::NONE).style(theme.panel()))
-            .wrap(Wrap { trim: true })
+        let offset = self.scroll as usize;
+        let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
+        let paragraph = Paragraph::new(visible)
+            .wrap(Wrap { trim: false })
             .style(theme.text());
 
         frame.render_widget(paragraph, area);
@@ -299,25 +318,30 @@ impl FileAnalysisScreen {
     fn render_exif(&self, frame: &mut Frame, area: Rect, result: &AnalysisResult, app: &App) {
         let theme = &app.theme;
 
-        let content = if let Some(ref meta) = result.metadata {
+        let lines = if let Some(ref meta) = result.metadata {
             if meta.exif_tags.is_empty() {
-                "No EXIF metadata found".to_string()
+                vec![Line::from(Span::styled(
+                    "  No EXIF metadata found",
+                    theme.muted_text(),
+                ))]
             } else {
-                let mut lines: Vec<String> = meta
-                    .exif_tags
-                    .iter()
-                    .map(|(tag, value)| format!("{}: {:?}", tag, value))
-                    .collect();
-                lines.sort();
-                lines.join("\n")
+                let mut tags: Vec<_> = meta.exif_tags.iter().collect();
+                tags.sort_by(|a, b| a.0.cmp(b.0));
+                tags.into_iter()
+                    .map(|(tag, value)| kv_line(tag, format!("{:?}", value), theme))
+                    .collect()
             }
         } else {
-            "No metadata available".to_string()
+            vec![Line::from(Span::styled(
+                "  No metadata available",
+                theme.muted_text(),
+            ))]
         };
 
-        let paragraph = scrolled_paragraph(&content, self.scroll)
-            .block(Block::default().borders(Borders::NONE).style(theme.panel()))
-            .wrap(Wrap { trim: true })
+        let offset = self.scroll as usize;
+        let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
+        let paragraph = Paragraph::new(visible)
+            .wrap(Wrap { trim: false })
             .style(theme.text());
 
         frame.render_widget(paragraph, area);
@@ -326,19 +350,26 @@ impl FileAnalysisScreen {
     fn render_gps(&self, frame: &mut Frame, area: Rect, result: &AnalysisResult, app: &App) {
         let theme = &app.theme;
 
-        let content = if let Some(ref gps) = result.gps {
+        let lines = if let Some(ref gps) = result.gps {
             if gps.has_coordinates() {
-                gps.format_summary()
+                summary_lines(&gps.format_summary(), theme)
             } else {
-                "No GPS coordinates in file".to_string()
+                vec![Line::from(Span::styled(
+                    "  No GPS coordinates in file",
+                    theme.muted_text(),
+                ))]
             }
         } else {
-            "No GPS data available".to_string()
+            vec![Line::from(Span::styled(
+                "  No GPS data available",
+                theme.muted_text(),
+            ))]
         };
 
-        let paragraph = scrolled_paragraph(&content, self.scroll)
-            .block(Block::default().borders(Borders::NONE).style(theme.panel()))
-            .wrap(Wrap { trim: true })
+        let offset = self.scroll as usize;
+        let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
+        let paragraph = Paragraph::new(visible)
+            .wrap(Wrap { trim: false })
             .style(theme.text());
 
         frame.render_widget(paragraph, area);
@@ -348,8 +379,11 @@ impl FileAnalysisScreen {
         let theme = &app.theme;
 
         let mut content = String::new();
-        content.push_str("SHA-256:\n");
-        content.push_str(&format!("{}\n\n", result.hashes.sha256));
+        if result.hashes.sha256.is_empty() {
+            content.push_str("SHA-256: not computed (disabled in config)\n\n");
+        } else {
+            content.push_str(&format!("SHA-256:\n{}\n\n", result.hashes.sha256));
+        }
         content.push_str(&format!("File Size: {} bytes\n", result.hashes.size));
         content.push_str(&format!(
             "Formatted: {}\n",
@@ -361,7 +395,6 @@ impl FileAnalysisScreen {
         content.push_str("Collision attacks are theoretically possible.\n");
 
         let paragraph = scrolled_paragraph(&content, self.scroll)
-            .block(Block::default().borders(Borders::NONE).style(theme.panel()))
             .wrap(Wrap { trim: true })
             .style(theme.text());
 
@@ -382,12 +415,15 @@ impl FileAnalysisScreen {
         }
 
         let paragraph = scrolled_paragraph(&content, self.scroll)
-            .block(Block::default().borders(Borders::NONE).style(theme.panel()))
             .wrap(Wrap { trim: true })
             .style(theme.text());
 
         frame.render_widget(paragraph, area);
     }
+}
+
+fn heading(text: &str, theme: &Theme) -> Line<'static> {
+    Line::from(Span::styled(text.to_string(), theme.group()))
 }
 
 impl Default for FileAnalysisScreen {

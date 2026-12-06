@@ -2,12 +2,14 @@
 
 use crate::gps::GpsData;
 use crate::tui::app::App;
-use crate::tui::widgets::scrolled_paragraph;
+use crate::tui::theme::Theme;
+use crate::tui::widgets::{kv_line, section_block};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::Rect,
-    widgets::{Block, Borders, Paragraph, Wrap},
+    text::{Line, Span},
+    widgets::{Paragraph, Wrap},
     Frame,
 };
 
@@ -15,7 +17,7 @@ use ratatui::{
 pub struct GpsScreen {
     /// Scroll position
     pub scroll: u16,
-    /// Show DMS format
+    /// Show DMS format first
     pub show_dms: bool,
 }
 
@@ -99,167 +101,149 @@ impl GpsScreen {
     /// Render the GPS screen
     pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Gps;
 
         let gps = match &app.current_result {
             Some(r) => r.gps.as_ref(),
             None => {
-                let paragraph = Paragraph::new("No file selected")
-                    .block(
-                        Block::default()
-                            .title(" GPS / LOCATION ")
-                            .borders(Borders::ALL)
-                            .border_style(if is_focused {
-                                theme.border_focused()
-                            } else {
-                                theme.border_normal()
-                            })
-                            .style(theme.panel()),
-                    )
-                    .style(theme.muted_text())
-                    .wrap(Wrap { trim: true });
+                let paragraph = Paragraph::new(vec![
+                    Line::default(),
+                    Line::from(Span::styled("  No file selected", theme.muted_text())),
+                ])
+                .block(section_block("Location", false, theme));
                 frame.render_widget(paragraph, area);
                 return;
             }
         };
 
-        let content = if let Some(gps) = gps {
-            app.gps.format_gps_detail(gps)
-        } else {
-            "No GPS data available in this file".to_string()
+        let lines = match gps {
+            Some(gps) => app.gps.detail_lines(gps, theme),
+            None => vec![Line::from(Span::styled(
+                "  No GPS data available in this file",
+                theme.muted_text(),
+            ))],
         };
 
-        let paragraph = scrolled_paragraph(&content, app.gps.scroll)
-            .block(
-                Block::default()
-                    .title(" GPS / LOCATION ")
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
-            .wrap(Wrap { trim: true })
+        // Only the empty states get a section title; detail content supplies
+        // its own group headings.
+        let show_title = !gps.is_some_and(|g| g.has_coordinates());
+
+        let offset = app.gps.scroll as usize;
+        let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
+        let mut paragraph = Paragraph::new(visible)
+            .wrap(Wrap { trim: false })
             .style(theme.text());
+        if show_title {
+            paragraph = paragraph.block(section_block("Location", false, theme));
+        }
 
         frame.render_widget(paragraph, area);
     }
 
-    fn format_gps_detail(&self, gps: &GpsData) -> String {
-        let mut out = String::new();
+    fn detail_lines(&self, gps: &GpsData, theme: &Theme) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
 
         if !gps.has_coordinates() {
-            out.push_str("No GPS coordinates found in this file.\n\n");
-            out.push_str("This file may not have GPS data embedded,\nor the GPS data may have been stripped.\n");
-            return out;
+            lines.push(Line::from(Span::styled(
+                "No GPS coordinates found in this file.",
+                theme.text(),
+            )));
+            lines.push(Line::from(Span::styled(
+                "The file may not have embedded location data.",
+                theme.muted_text(),
+            )));
+            return lines;
         }
 
-        out.push_str("═══ COORDINATES ═══\n\n");
-
+        lines.push(heading("Coordinates", theme));
         if self.show_dms {
-            out.push_str(&format!("DMS Format:  {}\n", gps.format_dms()));
-            out.push_str(&format!("Decimal:     {}\n\n", gps.format_decimal()));
+            lines.push(kv_line("dms", gps.format_dms(), theme));
+            lines.push(kv_line("decimal", gps.format_decimal(), theme));
         } else {
-            out.push_str(&format!("Decimal:     {}\n", gps.format_decimal()));
-            out.push_str(&format!("DMS Format:  {}\n\n", gps.format_dms()));
-        }
-
-        if let Some(lat_dms) = &gps.latitude_dms {
-            out.push_str(&format!(
-                "Latitude:  {}°{}'{:.4}\"{} ({:+.6}°)\n",
-                lat_dms.degrees,
-                lat_dms.minutes,
-                lat_dms.seconds,
-                lat_dms.hemisphere,
-                gps.latitude.unwrap_or(0.0)
-            ));
-        }
-        if let Some(lon_dms) = &gps.longitude_dms {
-            out.push_str(&format!(
-                "Longitude: {}°{}'{:.4}\"{} ({:+.6}°)\n\n",
-                lon_dms.degrees,
-                lon_dms.minutes,
-                lon_dms.seconds,
-                lon_dms.hemisphere,
-                gps.longitude.unwrap_or(0.0)
-            ));
+            lines.push(kv_line("decimal", gps.format_decimal(), theme));
+            lines.push(kv_line("dms", gps.format_dms(), theme));
         }
 
         if let Some(alt) = gps.altitude {
-            out.push_str("═══ ALTITUDE ═══\n");
-            out.push_str(&format!(
-                "Altitude: {:.1} meters ({:.1} feet)\n",
-                alt,
-                alt * 3.28084
+            lines.push(Line::default());
+            lines.push(heading("Altitude", theme));
+            lines.push(kv_line(
+                "altitude",
+                format!("{:.1} m ({:.1} ft)", alt, alt * 3.28084),
+                theme,
             ));
             if let Some(ref_val) = gps.alt_ref {
-                out.push_str(&format!(
-                    "Reference: {}\n",
+                lines.push(kv_line(
+                    "reference",
                     if ref_val == 0 {
-                        "Above sea level"
+                        "above sea level"
                     } else {
-                        "Below sea level"
-                    }
+                        "below sea level"
+                    },
+                    theme,
                 ));
             }
-            out.push('\n');
         }
 
-        if let Some(ts) = gps.timestamp {
-            out.push_str("═══ TIMESTAMP ═══\n");
-            out.push_str(&format!(
-                "GPS Time: {}\n",
-                ts.format("%Y-%m-%d %H:%M:%S UTC")
-            ));
-            if let Some(ref date) = gps.date_stamp {
-                out.push_str(&format!("Date Stamp: {}\n", date));
+        if gps.timestamp.is_some() || gps.date_stamp.is_some() {
+            lines.push(Line::default());
+            lines.push(heading("Timestamp", theme));
+            if let Some(ts) = gps.timestamp {
+                lines.push(kv_line(
+                    "gps time",
+                    ts.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+                    theme,
+                ));
             }
-            out.push('\n');
+            if let Some(ref date) = gps.date_stamp {
+                lines.push(kv_line("date stamp", date.clone(), theme));
+            }
         }
 
+        let mut movement = Vec::new();
         if let Some(speed) = gps.speed {
-            out.push_str("═══ MOVEMENT ═══\n");
-            out.push_str(&format!("Speed: {:.1} km/h\n", speed));
+            movement.push(kv_line("speed", format!("{:.1} km/h", speed), theme));
         }
         if let Some(track) = gps.track {
-            out.push_str(&format!("Track: {:.1}°\n", track));
+            movement.push(kv_line("track", format!("{:.1}°", track), theme));
         }
         if let Some(img_dir) = gps.img_direction {
-            out.push_str(&format!("Image Direction: {:.1}°\n", img_dir));
+            movement.push(kv_line("direction", format!("{:.1}°", img_dir), theme));
         }
         if let Some(ref sats) = gps.satellites {
-            out.push_str(&format!("Satellites: {}\n", sats));
+            movement.push(kv_line("satellites", sats.clone(), theme));
         }
         if let Some(hpe) = gps.h_positioning_error {
-            out.push_str(&format!("Accuracy: ±{:.1} m\n", hpe));
+            movement.push(kv_line("accuracy", format!("±{:.1} m", hpe), theme));
         }
-        out.push('\n');
+        if !movement.is_empty() {
+            lines.push(Line::default());
+            lines.push(heading("Movement", theme));
+            lines.extend(movement);
+        }
 
         if let Some(ref addr) = gps.address {
-            out.push_str("═══ LOCATION (Reverse Geocoded) ═══\n");
-            out.push_str(addr);
-            out.push('\n');
+            lines.push(Line::default());
+            lines.push(heading("Address", theme));
+            lines.push(kv_line("address", addr.clone(), theme));
         }
 
-        if let Some(ref method) = gps.processing_method {
-            out.push_str("═══ PROCESSING ═══\n");
-            out.push_str(&format!("Method: {}\n", method));
-        }
-        if let Some(ref datum) = gps.map_datum {
-            out.push_str(&format!("Map Datum: {}\n", datum));
+        if gps.processing_method.is_some() || gps.map_datum.is_some() {
+            lines.push(Line::default());
+            lines.push(heading("Processing", theme));
+            if let Some(ref method) = gps.processing_method {
+                lines.push(kv_line("method", method.clone(), theme));
+            }
+            if let Some(ref datum) = gps.map_datum {
+                lines.push(kv_line("datum", datum.clone(), theme));
+            }
         }
 
-        // Shortcuts hint
-        out.push_str("\n═══ SHORTCUTS ═══\n");
-        out.push_str("d  Toggle DMS/Decimal\n");
-        out.push_str("c  Copy coordinates\n");
-        out.push_str("o  Open in OpenStreetMap\n");
-        out.push_str("g  Open in Google Maps\n");
-
-        out
+        lines
     }
+}
+
+fn heading(text: &str, theme: &Theme) -> Line<'static> {
+    Line::from(Span::styled(text.to_string(), theme.group()))
 }
 
 impl Default for GpsScreen {

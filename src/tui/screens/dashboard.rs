@@ -1,13 +1,14 @@
 //! Dashboard screen
 
-use crate::tui::app::{App, Screen};
-use crate::tui::widgets::scrolled_paragraph;
+use crate::tui::app::{App, FocusedPanel, Screen};
+use crate::tui::screens::CompareScreen;
+use crate::tui::widgets::{kv_line, section_block, summary_lines};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    text::{Line, Span},
+    widgets::{List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 use std::cell::RefCell;
@@ -59,23 +60,61 @@ impl DashboardScreen {
                 app.current_screen = Screen::FileExplorer;
             }
             (KeyCode::Char('b'), KeyModifiers::NONE) => {
+                if app.batch.files.is_empty() {
+                    let dir = app.file_explorer.current_dir.clone();
+                    let recursive = app.config.scanning.recursive;
+                    if app.batch.add_directory(dir, recursive).await.is_ok() {
+                        app.set_status(format!("Queued {} files", app.batch.files.len()));
+                    }
+                }
                 app.current_screen = Screen::Batch;
             }
             (KeyCode::Char('s'), KeyModifiers::NONE) => {
                 app.current_screen = Screen::Settings;
             }
+            (KeyCode::Char('c'), KeyModifiers::NONE) => {
+                let (comparison, names) =
+                    CompareScreen::build(app.current_result.as_ref(), &app.history);
+                app.compare.comparison = comparison;
+                app.compare.names = names;
+                app.compare.scroll = 0;
+                app.current_screen = Screen::Compare;
+            }
+            (KeyCode::Char('t'), KeyModifiers::NONE) => {
+                app.current_screen = Screen::Timeline;
+            }
+            (KeyCode::Char('u'), KeyModifiers::NONE) => {
+                app.current_screen = Screen::Duplicates;
+            }
+            (KeyCode::Char('f'), KeyModifiers::NONE) => {
+                app.current_screen = Screen::FormatInspector;
+            }
             (KeyCode::Char('/'), KeyModifiers::NONE) => {
                 // Search - focus file explorer
                 app.current_screen = Screen::FileExplorer;
             }
-            (KeyCode::PageUp, _) => {
-                let current = *app.dashboard.metadata_scroll.borrow();
-                *app.dashboard.metadata_scroll.borrow_mut() = current.saturating_sub(5);
-            }
-            (KeyCode::PageDown, _) => {
-                let current = *app.dashboard.metadata_scroll.borrow();
-                *app.dashboard.metadata_scroll.borrow_mut() = current.saturating_add(5);
-            }
+            (KeyCode::PageUp, _) => match app.focused_panel {
+                FocusedPanel::Metadata => {
+                    let current = *app.dashboard.metadata_scroll.borrow();
+                    *app.dashboard.metadata_scroll.borrow_mut() = current.saturating_sub(5);
+                }
+                FocusedPanel::Gps => {
+                    let current = *app.dashboard.gps_scroll.borrow();
+                    *app.dashboard.gps_scroll.borrow_mut() = current.saturating_sub(5);
+                }
+                _ => {}
+            },
+            (KeyCode::PageDown, _) => match app.focused_panel {
+                FocusedPanel::Metadata => {
+                    let current = *app.dashboard.metadata_scroll.borrow();
+                    *app.dashboard.metadata_scroll.borrow_mut() = current.saturating_add(5);
+                }
+                FocusedPanel::Gps => {
+                    let current = *app.dashboard.gps_scroll.borrow();
+                    *app.dashboard.gps_scroll.borrow_mut() = current.saturating_add(5);
+                }
+                _ => {}
+            },
             _ => {}
         }
         Ok(())
@@ -83,7 +122,7 @@ impl DashboardScreen {
 
     fn handle_up(&self, app: &App) {
         match app.focused_panel {
-            crate::tui::app::FocusedPanel::Explorer => {
+            FocusedPanel::Explorer => {
                 let mut state = self.recent_state.borrow_mut();
                 if let Some(selected) = state.selected() {
                     if selected > 0 {
@@ -91,11 +130,11 @@ impl DashboardScreen {
                     }
                 }
             }
-            crate::tui::app::FocusedPanel::Metadata => {
+            FocusedPanel::Metadata => {
                 let current = *self.metadata_scroll.borrow();
                 *self.metadata_scroll.borrow_mut() = current.saturating_sub(1);
             }
-            crate::tui::app::FocusedPanel::Gps => {
+            FocusedPanel::Gps => {
                 let current = *self.gps_scroll.borrow();
                 *self.gps_scroll.borrow_mut() = current.saturating_sub(1);
             }
@@ -107,7 +146,7 @@ impl DashboardScreen {
         let recent_count = app.history.len();
 
         match app.focused_panel {
-            crate::tui::app::FocusedPanel::Explorer => {
+            FocusedPanel::Explorer => {
                 let mut state = self.recent_state.borrow_mut();
                 if let Some(selected) = state.selected() {
                     if selected + 1 < recent_count {
@@ -117,11 +156,11 @@ impl DashboardScreen {
                     state.select(Some(0));
                 }
             }
-            crate::tui::app::FocusedPanel::Metadata => {
+            FocusedPanel::Metadata => {
                 let current = *self.metadata_scroll.borrow();
                 *self.metadata_scroll.borrow_mut() = current.saturating_add(1);
             }
-            crate::tui::app::FocusedPanel::Gps => {
+            FocusedPanel::Gps => {
                 let current = *self.gps_scroll.borrow();
                 *self.gps_scroll.borrow_mut() = current.saturating_add(1);
             }
@@ -131,236 +170,181 @@ impl DashboardScreen {
 
     /// Render the dashboard
     pub fn render(frame: &mut Frame, area: Rect, app: &App) {
-        // Main dashboard layout
-        let chunks = Layout::default()
+        // Two columns with a two-cell gutter; each column is stacked sections.
+        let columns = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(35), // Left: File explorer + overview
-                Constraint::Percentage(65), // Right: Metadata + GPS
-            ])
+            .constraints([Constraint::Percentage(34), Constraint::Min(0)])
+            .spacing(2)
             .split(area);
 
-        // Left panel - File explorer and overview
         let left_chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Percentage(55), // File explorer
-                Constraint::Percentage(45), // File overview
-            ])
-            .split(chunks[0]);
+            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+            .split(columns[0]);
 
-        // Right panel - Metadata and GPS
         let right_chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Percentage(55), // Metadata
-                Constraint::Percentage(45), // GPS
+                Constraint::Percentage(45), // Location
             ])
-            .split(chunks[1]);
+            .split(columns[1]);
 
-        // Render file explorer (recent files)
-        app.dashboard
-            .render_file_explorer(frame, left_chunks[0], app);
-
-        // Render file overview
+        app.dashboard.render_recent(frame, left_chunks[0], app);
         app.dashboard
             .render_file_overview(frame, left_chunks[1], app);
-
-        // Render metadata
         app.dashboard.render_metadata(frame, right_chunks[0], app);
-
-        // Render GPS
         app.dashboard.render_gps(frame, right_chunks[1], app);
     }
 
-    fn render_file_explorer(&self, frame: &mut Frame, area: Rect, app: &App) {
+    fn render_recent(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Explorer;
+        let is_focused = app.focused_panel == FocusedPanel::Explorer;
+        let block = section_block(format!("Recent ({})", app.history.len()), is_focused, theme);
+
+        if app.history.is_empty() {
+            let paragraph = Paragraph::new(vec![
+                Line::default(),
+                Line::from(Span::styled("  No recent files", theme.muted_text())),
+                Line::from(Span::styled("  Press e to browse", theme.dim_text())),
+            ])
+            .block(block);
+            frame.render_widget(paragraph, area);
+            return;
+        }
 
         let items: Vec<ListItem> = app
             .history
             .iter()
-            .enumerate()
-            .map(|(i, result)| {
-                let style = if self.recent_state.borrow().selected() == Some(i) && is_focused {
-                    theme.selected()
-                } else if self.recent_state.borrow().selected() == Some(i) {
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    theme.text()
-                };
-
-                let gps_indicator = if result.gps.as_ref().is_some_and(|g| g.has_coordinates()) {
-                    " 📍"
-                } else {
-                    ""
-                };
-
-                let meta_indicator = if result.metadata.is_some() {
-                    " 📋"
-                } else {
-                    ""
-                };
-
-                ListItem::new(format!(
-                    "{} {}{}{}",
-                    if is_focused && self.recent_state.borrow().selected() == Some(i) {
-                        "►"
-                    } else {
-                        "  "
-                    },
-                    result.file_info.name,
-                    gps_indicator,
-                    meta_indicator
-                ))
-                .style(style)
+            .map(|result| {
+                ListItem::new(Line::from(Span::styled(
+                    result.file_info.name.clone(),
+                    theme.text(),
+                )))
             })
             .collect();
 
         let list = List::new(items)
-            .block(
-                Block::default()
-                    .title(" RECENT FILES ")
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
+            .block(block)
+            .style(theme.text())
             .highlight_style(theme.selected())
-            .highlight_symbol("► ");
+            .highlight_symbol("▸ ");
 
         frame.render_stateful_widget(list, area, &mut self.recent_state.borrow_mut());
     }
 
     fn render_file_overview(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Overview;
+        let is_focused = app.focused_panel == FocusedPanel::Overview;
 
-        let content = if let Some(ref result) = app.current_result {
+        let lines = if let Some(ref result) = app.current_result {
             let info = &result.file_info;
-            let mut lines = vec![];
-
-            lines.push(format!("Name: {}", info.name));
-            lines.push(format!("Format: {}", info.mime_type));
-            lines.push(format!("Size: {}", crate::utils::format_size(info.size)));
+            let mut lines = vec![
+                kv_line("name", info.name.clone(), theme),
+                kv_line("format", info.mime_type.clone(), theme),
+                kv_line("size", crate::utils::format_size(info.size), theme),
+            ];
 
             if let Some((w, h)) = info.dimensions {
-                lines.push(format!("Dimensions: {}x{}", w, h));
-            }
-
-            if let Some(created) = info.created {
-                lines.push(format!("Created: {}", created.format("%Y-%m-%d %H:%M:%S")));
+                lines.push(kv_line("dimensions", format!("{}×{}", w, h), theme));
             }
             if let Some(modified) = info.modified {
-                lines.push(format!(
-                    "Modified: {}",
-                    modified.format("%Y-%m-%d %H:%M:%S")
+                lines.push(kv_line(
+                    "modified",
+                    modified.format("%Y-%m-%d %H:%M").to_string(),
+                    theme,
                 ));
             }
-
-            lines.push("".to_string());
-            lines.push("Hashes:".to_string());
-            lines.push(format!("  SHA-256: {}", &result.hashes.sha256[..16]));
-            lines.push(format!("         {}", &result.hashes.sha256[16..32]));
-            lines.push(format!("         {}", &result.hashes.sha256[32..]));
-
-            lines.join("\n")
+            lines.push(kv_line("sha256", short_hash(&result.hashes.sha256), theme));
+            lines
         } else {
-            "No file selected\n\nSelect a file from the list\nor open a file to begin analysis"
-                .to_string()
+            vec![
+                Line::default(),
+                Line::from(Span::styled("  Select a file", theme.muted_text())),
+            ]
         };
 
-        let paragraph = Paragraph::new(content)
-            .block(
-                Block::default()
-                    .title(" FILE OVERVIEW ")
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
-            .wrap(Wrap { trim: true })
-            .style(theme.text());
+        let paragraph = Paragraph::new(lines)
+            .block(section_block("Overview", is_focused, theme))
+            .wrap(Wrap { trim: false });
 
         frame.render_widget(paragraph, area);
     }
 
     fn render_metadata(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Metadata;
-        let scroll = *self.metadata_scroll.borrow();
+        let is_focused = app.focused_panel == FocusedPanel::Metadata;
 
-        let content = if let Some(ref result) = app.current_result {
+        let lines = if let Some(ref result) = app.current_result {
             if let Some(ref meta) = result.metadata {
-                meta.format_summary()
+                let summary = meta.format_summary();
+                let lines = summary_lines(&summary, theme);
+                if lines.is_empty() {
+                    vec![Line::from(Span::styled(
+                        "  No EXIF metadata",
+                        theme.muted_text(),
+                    ))]
+                } else {
+                    lines
+                }
             } else {
-                "No EXIF metadata available".to_string()
+                vec![Line::from(Span::styled(
+                    "  No EXIF metadata",
+                    theme.muted_text(),
+                ))]
             }
         } else {
-            "No file selected".to_string()
+            vec![Line::from(Span::styled("  —", theme.dim_text()))]
         };
 
-        let paragraph = scrolled_paragraph(&content, scroll)
-            .block(
-                Block::default()
-                    .title(" METADATA ")
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
-            .wrap(Wrap { trim: true })
-            .style(theme.text());
+        let offset = *self.metadata_scroll.borrow() as usize;
+        let lines: Vec<Line> = lines.into_iter().skip(offset).collect();
+        let paragraph = Paragraph::new(lines)
+            .block(section_block("Metadata", is_focused, theme))
+            .wrap(Wrap { trim: false });
 
         frame.render_widget(paragraph, area);
     }
 
     fn render_gps(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Gps;
-        let scroll = *self.gps_scroll.borrow();
+        let is_focused = app.focused_panel == FocusedPanel::Gps;
 
-        let content = if let Some(ref result) = app.current_result {
+        let lines = if let Some(ref result) = app.current_result {
             if let Some(ref gps) = result.gps {
                 if gps.has_coordinates() {
-                    gps.format_summary()
+                    summary_lines(&gps.format_summary(), theme)
                 } else {
-                    "No GPS coordinates in file".to_string()
+                    vec![Line::from(Span::styled(
+                        "  No location data",
+                        theme.muted_text(),
+                    ))]
                 }
             } else {
-                "No GPS data available".to_string()
+                vec![Line::from(Span::styled(
+                    "  No location data",
+                    theme.muted_text(),
+                ))]
             }
         } else {
-            "No file selected".to_string()
+            vec![Line::from(Span::styled("  —", theme.dim_text()))]
         };
 
-        let paragraph = scrolled_paragraph(&content, scroll)
-            .block(
-                Block::default()
-                    .title(" LOCATION ")
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
-            .wrap(Wrap { trim: true })
-            .style(theme.text());
+        let offset = *self.gps_scroll.borrow() as usize;
+        let lines: Vec<Line> = lines.into_iter().skip(offset).collect();
+        let paragraph = Paragraph::new(lines)
+            .block(section_block("Location", is_focused, theme))
+            .wrap(Wrap { trim: false });
 
         frame.render_widget(paragraph, area);
+    }
+}
+
+fn short_hash(sha: &str) -> String {
+    if sha.len() > 16 {
+        format!("{}…{}", &sha[..8], &sha[sha.len() - 4..])
+    } else {
+        sha.to_string()
     }
 }
 

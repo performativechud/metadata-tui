@@ -2,12 +2,14 @@
 
 use crate::tui::app::{App, FocusedPanel};
 use crate::tui::theme::Theme;
+use crate::tui::widgets::section_block;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    style::Modifier,
+    text::{Line, Span},
+    widgets::{List, ListItem, ListState, Paragraph},
     Frame,
 };
 use std::cell::RefCell;
@@ -24,6 +26,8 @@ pub struct FileExplorerScreen {
     pub list_state: RefCell<ListState>,
     /// Filter text
     pub filter: String,
+    /// Filter input is receiving keystrokes
+    pub filter_active: bool,
     /// Show hidden files
     pub show_hidden: bool,
     /// Selected entries (for multi-select)
@@ -52,6 +56,7 @@ impl FileExplorerScreen {
             entries: Vec::new(),
             list_state: RefCell::new(list_state),
             filter: String::new(),
+            filter_active: false,
             show_hidden: false,
             selected: Vec::new(),
         }
@@ -155,6 +160,36 @@ impl FileExplorerScreen {
 
     /// Handle key events
     pub async fn handle_key(key: KeyEvent, app: &mut App) -> Result<()> {
+        // While filtering, every key belongs to the filter box.
+        if app.file_explorer.filter_active {
+            if matches!(key.code, KeyCode::Esc) {
+                app.file_explorer.filter.clear();
+                app.file_explorer.filter_active = false;
+                app.file_explorer.refresh().await?;
+                return Ok(());
+            }
+            if matches!(key.code, KeyCode::Enter) {
+                app.file_explorer.filter_active = false;
+                return Ok(());
+            }
+            if matches!(key.code, KeyCode::Backspace) {
+                if app.file_explorer.filter.pop().is_some() {
+                    app.file_explorer.refresh().await?;
+                }
+                return Ok(());
+            }
+            match (key.code, key.modifiers) {
+                (KeyCode::Up, KeyModifiers::NONE) => app.file_explorer.move_up(),
+                (KeyCode::Down, KeyModifiers::NONE) => app.file_explorer.move_down(),
+                (KeyCode::Char(c), KeyModifiers::NONE) if c.is_ascii_graphic() || c == ' ' => {
+                    app.file_explorer.filter.push(c);
+                    app.file_explorer.refresh().await?;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+
         match (key.code, key.modifiers) {
             (KeyCode::Up, KeyModifiers::NONE) => {
                 app.file_explorer.move_up();
@@ -169,7 +204,21 @@ impl FileExplorerScreen {
                 app.file_explorer.enter_dir().await?;
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
-                app.file_explorer.enter_dir().await?;
+                let target = app
+                    .file_explorer
+                    .list_state
+                    .borrow()
+                    .selected()
+                    .and_then(|i| app.file_explorer.entries.get(i))
+                    .map(|entry| (entry.is_dir, entry.path.clone()));
+
+                if let Some((is_dir, path)) = target {
+                    if is_dir {
+                        app.file_explorer.enter_dir().await?;
+                    } else {
+                        app.request_analysis(path).await;
+                    }
+                }
             }
             (KeyCode::Char(' '), KeyModifiers::NONE) => {
                 app.file_explorer.toggle_select();
@@ -188,24 +237,10 @@ impl FileExplorerScreen {
                 app.file_explorer.refresh().await?;
             }
             (KeyCode::Char('/'), KeyModifiers::NONE) => {
-                // Start filter mode - for now just clear filter
+                app.file_explorer.filter_active = true;
+            }
+            (KeyCode::Esc, KeyModifiers::NONE) if !app.file_explorer.filter.is_empty() => {
                 app.file_explorer.filter.clear();
-                app.file_explorer.refresh().await?;
-            }
-            (KeyCode::Esc, KeyModifiers::NONE) => {
-                if !app.file_explorer.filter.is_empty() {
-                    app.file_explorer.filter.clear();
-                    app.file_explorer.refresh().await?;
-                }
-            }
-            (KeyCode::Backspace, KeyModifiers::NONE) => {
-                if !app.file_explorer.filter.is_empty() {
-                    app.file_explorer.filter.pop();
-                    app.file_explorer.refresh().await?;
-                }
-            }
-            (KeyCode::Char(c), KeyModifiers::NONE) if (c.is_ascii_graphic() || c == ' ') => {
-                app.file_explorer.filter.push(c);
                 app.file_explorer.refresh().await?;
             }
             _ => {}
@@ -271,8 +306,6 @@ impl FileExplorerScreen {
                 if entry.is_dir {
                     self.current_dir = entry.path.clone();
                     self.refresh().await?;
-                } else {
-                    // File selected - trigger analysis
                 }
             }
         }
@@ -298,147 +331,124 @@ impl FileExplorerScreen {
 
     /// Render the file explorer
     pub fn render(frame: &mut Frame, area: Rect, app: &App) {
-        // Main layout
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3), // Path bar
+                Constraint::Length(1), // Path
                 Constraint::Min(0),    // File list
-                Constraint::Length(3), // Info bar
+                Constraint::Length(1), // Info
             ])
             .split(area);
 
         let theme = &app.theme;
         let is_focused = app.focused_panel == FocusedPanel::Explorer;
 
-        // Path bar
         app.file_explorer.render_path_bar(frame, chunks[0], app);
-
-        // File list
         app.file_explorer
             .render_file_list(frame, chunks[1], theme, is_focused);
-
-        // Info bar
         app.file_explorer.render_info_bar(frame, chunks[2], app);
     }
 
     fn render_path_bar(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == FocusedPanel::Explorer;
+        let mut spans = vec![Span::styled(
+            self.current_dir.to_string_lossy().to_string(),
+            theme.text(),
+        )];
 
-        let path_str = self.current_dir.to_string_lossy().to_string();
-        let filter_str = if !self.filter.is_empty() {
-            format!(" [filter: {}]", self.filter)
-        } else {
-            String::new()
-        };
+        if self.show_hidden {
+            spans.push(Span::styled("   hidden", theme.dim_text()));
+        }
+        if self.filter_active {
+            spans.push(Span::styled("   filter: ", theme.muted_text()));
+            spans.push(Span::styled(
+                format!("{}▏", self.filter),
+                theme.accent_text(),
+            ));
+        } else if !self.filter.is_empty() {
+            spans.push(Span::styled(
+                format!("   filter: {}", self.filter),
+                theme.dim_text(),
+            ));
+        }
 
-        let content = format!("{}{}", path_str, filter_str);
-
-        let paragraph = Paragraph::new(content)
-            .block(
-                Block::default()
-                    .title(" PATH ")
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
-            .style(theme.text());
-
+        let paragraph = Paragraph::new(Line::from(spans)).style(theme.canvas());
         frame.render_widget(paragraph, area);
     }
 
     fn render_file_list(&self, frame: &mut Frame, area: Rect, theme: &Theme, is_focused: bool) {
+        let block = section_block(format!("Files ({})", self.entries.len()), is_focused, theme);
+
+        if self.entries.is_empty() {
+            let message = if self.filter.is_empty() {
+                "  Empty directory"
+            } else {
+                "  No matches"
+            };
+            let paragraph =
+                Paragraph::new(Line::from(Span::styled(message, theme.muted_text()))).block(block);
+            frame.render_widget(paragraph, area);
+            return;
+        }
+
         let items: Vec<ListItem> = self
             .entries
             .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let is_selected = self.list_state.borrow().selected() == Some(i);
+            .map(|entry| {
                 let is_multi_selected = self.selected.contains(&entry.path);
-
-                let style = if is_selected && is_focused {
-                    theme.selected()
-                } else if is_selected {
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD)
-                } else if is_multi_selected {
-                    Style::default()
-                        .fg(theme.warning)
-                        .add_modifier(Modifier::BOLD)
+                let name = if entry.is_dir {
+                    format!("{}/", entry.name)
+                } else {
+                    entry.name.clone()
+                };
+                let name_style = if entry.is_dir {
+                    theme.text().add_modifier(Modifier::BOLD)
                 } else {
                     theme.text()
                 };
 
-                let icon = if entry.is_dir {
-                    "📁"
-                } else if entry.is_image {
-                    "🖼️"
-                } else {
-                    "📄"
-                };
+                let mut spans = vec![Span::styled(name, name_style)];
+                if !entry.is_dir {
+                    spans.push(Span::styled(
+                        format!("  {}", crate::utils::format_size(entry.size)),
+                        theme.dim_text(),
+                    ));
+                }
+                if is_multi_selected {
+                    spans.push(Span::styled("  ✓", theme.accent_text()));
+                }
 
-                let multi_indicator = if is_multi_selected { " ✓" } else { "" };
-                let size_str = if entry.is_dir {
-                    String::new()
-                } else {
-                    format!(" [{}]", crate::utils::format_size(entry.size))
-                };
-
-                let modified_str = entry
-                    .modified
-                    .map(|m| format!("  {}", m.format("%Y-%m-%d %H:%M")))
-                    .unwrap_or_default();
-
-                ListItem::new(format!(
-                    "{} {}{}{}{}",
-                    icon, entry.name, size_str, modified_str, multi_indicator
-                ))
-                .style(style)
+                ListItem::new(Line::from(spans))
             })
             .collect();
 
         let list = List::new(items)
-            .block(
-                Block::default()
-                    .title(format!(" FILES ({}) ", self.entries.len()))
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
+            .block(block)
+            .style(theme.text())
             .highlight_style(theme.selected())
-            .highlight_symbol("► ");
+            .highlight_symbol("▸ ");
 
         frame.render_stateful_widget(list, area, &mut self.list_state.borrow_mut());
     }
 
     fn render_info_bar(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == FocusedPanel::Explorer;
 
-        let selected_count = self.selected.len();
         let info = if let Some(idx) = self.list_state.borrow().selected() {
             if idx < self.entries.len() {
                 let entry = &self.entries[idx];
                 if entry.is_dir {
-                    "Directory".to_string()
+                    format!("{}/", entry.name)
                 } else {
+                    let modified = entry
+                        .modified
+                        .map(|m| format!(" · {}", m.format("%Y-%m-%d %H:%M")))
+                        .unwrap_or_default();
                     format!(
-                        "{} • {}",
+                        "{} · {}{}",
+                        entry.name,
                         crate::utils::format_size(entry.size),
-                        entry
-                            .modified
-                            .map(|m| m.format("%Y-%m-%d %H:%M").to_string())
-                            .unwrap_or_default()
+                        modified
                     )
                 }
             } else {
@@ -448,24 +458,17 @@ impl FileExplorerScreen {
             String::new()
         };
 
-        let content = if selected_count > 0 {
-            format!("{} selected • {}", selected_count, info)
+        let content = if !self.selected.is_empty() {
+            format!("{} selected · {}", self.selected.len(), info)
         } else {
             info
         };
 
-        let paragraph = Paragraph::new(content)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
-            .style(theme.muted_text());
+        let paragraph = Paragraph::new(Line::from(Span::styled(
+            format!(" {}", content),
+            theme.muted_text(),
+        )))
+        .style(theme.canvas());
 
         frame.render_widget(paragraph, area);
     }

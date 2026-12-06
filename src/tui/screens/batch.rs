@@ -1,13 +1,15 @@
 //! Batch analysis screen
 
 use crate::tui::app::App;
+use crate::tui::widgets::section_block;
 use crate::AnalysisResult;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
-    widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph},
+    style::Style,
+    text::{Line, Span},
+    widgets::{Gauge, List, ListItem, ListState, Paragraph},
     Frame,
 };
 use std::cell::RefCell;
@@ -150,7 +152,33 @@ impl BatchScreen {
             }
             (KeyCode::Char('a'), KeyModifiers::NONE) => {
                 if !app.batch.is_processing {
-                    app.batch.start_batch(&mut app.status).await;
+                    let pending: Vec<PathBuf> = app
+                        .batch
+                        .files
+                        .iter()
+                        .filter(|f| f.status == BatchStatus::Pending)
+                        .map(|f| f.path.clone())
+                        .collect();
+
+                    if pending.is_empty() {
+                        app.set_status("No pending files".to_string());
+                    } else if let Some(sender) = app.task_sender.clone() {
+                        app.batch.is_processing = true;
+                        app.batch.progress = 0.0;
+                        app.batch.results.clear();
+                        app.batch.errors.clear();
+                        for file in &mut app.batch.files {
+                            if file.status == BatchStatus::Pending {
+                                file.status = BatchStatus::Processing;
+                                file.result = None;
+                                file.error = None;
+                            }
+                        }
+                        app.set_status(format!("Analyzing {} files...", pending.len()));
+                        let _ = sender.send(crate::tui::app::BackgroundTask::BatchAnalyze(pending));
+                    } else {
+                        app.batch.start_batch(&mut app.status).await;
+                    }
                 }
             }
             (KeyCode::Char('x'), KeyModifiers::NONE) => {
@@ -220,6 +248,11 @@ impl BatchScreen {
             .collect();
 
         let total = pending_files.len();
+        if total == 0 {
+            self.is_processing = false;
+            *status = "No files to analyze".to_string();
+            return;
+        }
 
         for (i, file) in pending_files.iter_mut().enumerate() {
             self.current_file = file.name.clone();
@@ -229,6 +262,7 @@ impl BatchScreen {
 
             // Simulate async analysis - in real implementation would call analyzer
             // For now we'll just mark as complete
+            // Fallback only: the TUI attaches a task sender and analyzes for real.
             file.status = BatchStatus::Complete;
         }
 
@@ -262,32 +296,30 @@ impl BatchScreen {
 
     /// Render the batch screen
     pub fn render(frame: &mut Frame, area: Rect, app: &App) {
-        // Layout
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(3), // Header with progress
+                Constraint::Length(1), // Progress
                 Constraint::Min(0),    // File list
-                Constraint::Length(3), // Stats bar
+                Constraint::Length(1), // Stats
             ])
             .split(area);
 
-        // Header with progress
-        app.batch.render_header(frame, chunks[0], app);
-
-        // File list
+        app.batch.render_progress(frame, chunks[0], app);
         app.batch.render_file_list(frame, chunks[1], app);
-
-        // Stats bar
         app.batch.render_stats(frame, chunks[2], app);
     }
 
-    fn render_header(&self, frame: &mut Frame, area: Rect, app: &App) {
+    fn render_progress(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Explorer;
 
         let progress_text = if self.is_processing {
-            format!("Processing: {} ({:.1}%)", self.current_file, self.progress)
+            let name = if self.current_file.is_empty() {
+                "analyzing".to_string()
+            } else {
+                self.current_file.clone()
+            };
+            format!("{} ({:.0}%)", name, self.progress)
         } else if self.progress > 0.0 {
             format!("Complete: {:.0}%", self.progress)
         } else {
@@ -295,19 +327,8 @@ impl BatchScreen {
         };
 
         let gauge = Gauge::default()
-            .block(
-                Block::default()
-                    .title(" BATCH PROGRESS ")
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
-            .gauge_style(Style::default().fg(theme.accent).bg(theme.panel_bg))
-            .percent(self.progress as u16)
+            .gauge_style(Style::default().fg(theme.accent).bg(theme.panel_border))
+            .percent(self.progress.clamp(0.0, 100.0) as u16)
             .label(progress_text);
 
         frame.render_widget(gauge, area);
@@ -315,69 +336,58 @@ impl BatchScreen {
 
     fn render_file_list(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Explorer;
+        let block = section_block(format!("Files ({})", self.files.len()), false, theme);
+
+        if self.files.is_empty() {
+            let paragraph = Paragraph::new(vec![
+                Line::default(),
+                Line::from(Span::styled("  No files queued", theme.muted_text())),
+            ])
+            .block(block);
+            frame.render_widget(paragraph, area);
+            return;
+        }
 
         let items: Vec<ListItem> = self
             .files
             .iter()
-            .enumerate()
-            .map(|(i, file)| {
-                let is_selected = self.list_state.borrow().selected() == Some(i);
-
-                let (status_char, _status_style) = match file.status {
-                    BatchStatus::Pending => ("⏳", theme.muted_text()),
-                    BatchStatus::Processing => ("⚙", theme.info_text()),
+            .map(|file| {
+                let (glyph, glyph_style) = match file.status {
+                    BatchStatus::Pending => ("·", theme.dim_text()),
+                    BatchStatus::Processing => ("…", theme.info_text()),
                     BatchStatus::Complete => ("✓", theme.success_text()),
                     BatchStatus::Error => ("✗", theme.error_text()),
-                    BatchStatus::Skipped => ("⊘", theme.warning_text()),
+                    BatchStatus::Skipped => ("–", theme.warning_text()),
                 };
 
-                let style = if is_selected && is_focused {
-                    theme.selected()
-                } else if is_selected {
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    theme.text()
-                };
+                let mut spans = vec![
+                    Span::styled(glyph, glyph_style),
+                    Span::styled(format!(" {}", file.name), theme.text()),
+                    Span::styled(
+                        format!("  {}", crate::utils::format_size(file.size)),
+                        theme.dim_text(),
+                    ),
+                ];
 
-                let size_str = crate::utils::format_size(file.size);
-                let error_str = file
-                    .error
-                    .as_ref()
-                    .map(|e| format!(" - {}", e))
-                    .unwrap_or_default();
+                if let Some(ref error) = file.error {
+                    spans.push(Span::styled(format!("  {}", error), theme.error_text()));
+                }
 
-                ListItem::new(format!(
-                    "{} {} [{}]{}",
-                    status_char, file.name, size_str, error_str
-                ))
-                .style(style)
+                ListItem::new(Line::from(spans))
             })
             .collect();
 
         let list = List::new(items)
-            .block(
-                Block::default()
-                    .title(format!(" FILES ({}) ", self.files.len()))
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
+            .block(block)
+            .style(theme.text())
             .highlight_style(theme.selected())
-            .highlight_symbol("► ");
+            .highlight_symbol("▸ ");
 
         frame.render_stateful_widget(list, area, &mut self.list_state.borrow_mut());
     }
 
     fn render_stats(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
-        let is_focused = app.focused_panel == crate::tui::app::FocusedPanel::Explorer;
 
         let complete = self
             .files
@@ -394,34 +404,18 @@ impl BatchScreen {
             .iter()
             .filter(|f| f.status == BatchStatus::Pending)
             .count();
-        let processing = self
-            .files
-            .iter()
-            .filter(|f| f.status == BatchStatus::Processing)
-            .count();
 
-        let content = format!(
-            "Total: {}  ✓ Complete: {}  ✗ Errors: {}  ⏳ Pending: {}  ⚙ Processing: {}",
-            self.files.len(),
-            complete,
-            error,
-            pending,
-            processing
-        );
+        let line = Line::from(vec![
+            Span::styled(format!(" {} files", self.files.len()), theme.muted_text()),
+            Span::styled(" · ", theme.dim_text()),
+            Span::styled(format!("{} done", complete), theme.success_text()),
+            Span::styled(" · ", theme.dim_text()),
+            Span::styled(format!("{} pending", pending), theme.muted_text()),
+            Span::styled(" · ", theme.dim_text()),
+            Span::styled(format!("{} errors", error), theme.error_text()),
+        ]);
 
-        let paragraph = Paragraph::new(content)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(if is_focused {
-                        theme.border_focused()
-                    } else {
-                        theme.border_normal()
-                    })
-                    .style(theme.panel()),
-            )
-            .style(theme.muted_text());
-
+        let paragraph = Paragraph::new(line).style(theme.canvas());
         frame.render_widget(paragraph, area);
     }
 }

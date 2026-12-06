@@ -26,28 +26,28 @@ pub struct Theme {
 }
 
 impl Default for Theme {
-    /// Default dark theme (royal blue accent)
+    /// Default dark theme (single soft blue accent)
     fn default() -> Self {
         Self {
-            bg: Color::Rgb(0x08, 0x09, 0x0B),     // #08090B
-            fg: Color::Rgb(0xE4, 0xE4, 0xE7),     // Zinc-100
-            accent: Color::Rgb(0x41, 0x69, 0xE1), // Royal Blue #4169E1
-            accent_dim: Color::Rgb(0x3A, 0x5A, 0xC0),
-            border: Color::Rgb(0x3F, 0x3F, 0x46), // Zinc-700
-            border_focus: Color::Rgb(0x41, 0x69, 0xE1),
-            selected_bg: Color::Rgb(0x41, 0x69, 0xE1),
-            selected_fg: Color::Rgb(0xFA, 0xFA, 0xFA),
-            success: Color::Rgb(0x22, 0xC5, 0x5E),  // Green-500
-            warning: Color::Rgb(0xF5, 0x9E, 0x0B),  // Amber-500
-            error: Color::Rgb(0xEF, 0x44, 0x44),    // Red-500
-            info: Color::Rgb(0x06, 0xB6, 0xD4),     // Cyan-500
-            muted: Color::Rgb(0x71, 0x71, 0x7A),    // Zinc-500
-            panel_bg: Color::Rgb(0x0F, 0x10, 0x14), // Slightly lighter than bg
-            panel_border: Color::Rgb(0x27, 0x27, 0x2A), // Zinc-800
-            title: Color::Rgb(0x41, 0x69, 0xE1),
-            subtitle: Color::Rgb(0xA1, 0xA1, 0xAA), // Zinc-400
-            highlight: Color::Rgb(0xF5, 0x9E, 0x0B),
-            dim: Color::Rgb(0x52, 0x52, 0x5B), // Zinc-600
+            bg: Color::Rgb(0x0B, 0x0C, 0x0F),
+            fg: Color::Rgb(0xD6, 0xD8, 0xDE),
+            accent: Color::Rgb(0x7A, 0x9B, 0xFF),
+            accent_dim: Color::Rgb(0x5B, 0x77, 0xCC),
+            border: Color::Rgb(0x2A, 0x2D, 0x34),
+            border_focus: Color::Rgb(0x7A, 0x9B, 0xFF),
+            selected_bg: Color::Rgb(0x1A, 0x1D, 0x24),
+            selected_fg: Color::Rgb(0xE8, 0xEA, 0xEF),
+            success: Color::Rgb(0x8F, 0xBF, 0x7F),
+            warning: Color::Rgb(0xD9, 0xA4, 0x5B),
+            error: Color::Rgb(0xE0, 0x6C, 0x75),
+            info: Color::Rgb(0x6F, 0xB7, 0xC9),
+            muted: Color::Rgb(0x7A, 0x7E, 0x87),
+            panel_bg: Color::Rgb(0x0B, 0x0C, 0x0F),
+            panel_border: Color::Rgb(0x2A, 0x2D, 0x34),
+            title: Color::Rgb(0x7A, 0x9B, 0xFF),
+            subtitle: Color::Rgb(0x7A, 0x7E, 0x87),
+            highlight: Color::Rgb(0x7A, 0x9B, 0xFF),
+            dim: Color::Rgb(0x4A, 0x4E, 0x57),
         }
     }
 }
@@ -63,9 +63,19 @@ impl Theme {
         theme.border = Color::White;
         theme.panel_bg = Color::Black;
         theme.panel_border = Color::White;
+        theme.selected_bg = Color::Cyan;
+        theme.selected_fg = Color::Black;
+        theme.title = Color::White;
+        theme.subtitle = Color::Gray;
+        theme.highlight = Color::Cyan;
         theme.muted = Color::Gray;
         theme.dim = Color::DarkGray;
         theme
+    }
+
+    /// Background canvas, painted once per frame
+    pub fn canvas(&self) -> Style {
+        Style::default().fg(self.fg).bg(self.bg)
     }
 
     /// Get style for normal text
@@ -76,6 +86,11 @@ impl Theme {
     /// Get style for muted text
     pub fn muted_text(&self) -> Style {
         Style::default().fg(self.muted)
+    }
+
+    /// Get style for dim text
+    pub fn dim_text(&self) -> Style {
+        Style::default().fg(self.dim)
     }
 
     /// Get style for accent text
@@ -115,17 +130,48 @@ impl Theme {
 
     /// Get style for highlighted text
     pub fn highlight_text(&self) -> Style {
+        Style::default().fg(self.highlight)
+    }
+
+    /// Get style for selected item (subtle, no full-width accent fill)
+    pub fn selected(&self) -> Style {
+        Style::default().fg(self.selected_fg).bg(self.selected_bg)
+    }
+
+    /// Section label, focused
+    pub fn section_focused(&self) -> Style {
         Style::default()
-            .fg(self.highlight)
+            .fg(self.accent)
             .add_modifier(Modifier::BOLD)
     }
 
-    /// Get style for selected item
-    pub fn selected(&self) -> Style {
+    /// Section label, idle
+    pub fn section(&self) -> Style {
+        Style::default().fg(self.muted)
+    }
+
+    /// Group heading inside a section
+    pub fn group(&self) -> Style {
         Style::default()
-            .fg(self.selected_fg)
-            .bg(self.selected_bg)
+            .fg(self.subtitle)
             .add_modifier(Modifier::BOLD)
+    }
+
+    /// Horizontal rule
+    pub fn rule(&self) -> Style {
+        Style::default().fg(self.dim)
+    }
+
+    /// Active tab
+    pub fn tab_active(&self) -> Style {
+        Style::default()
+            .fg(self.accent)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    }
+
+    /// Inactive tab
+    pub fn tab_inactive(&self) -> Style {
+        Style::default().fg(self.muted)
     }
 
     /// Get style for normal panel
@@ -158,9 +204,7 @@ impl Theme {
 
     /// Get style for table header
     pub fn table_header(&self) -> Style {
-        Style::default()
-            .fg(self.accent)
-            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        Style::default().fg(self.muted).add_modifier(Modifier::BOLD)
     }
 
     /// Get style for table
@@ -171,7 +215,7 @@ impl Theme {
     /// Get style for table header
     pub fn header_style(&self) -> Style {
         Style::default()
-            .fg(self.accent)
+            .fg(self.muted)
             .bg(self.panel_bg)
             .add_modifier(Modifier::BOLD)
     }

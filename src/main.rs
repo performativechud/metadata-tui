@@ -230,6 +230,7 @@ async fn run_gps(args: &GpsArgs, config: &AppConfig) -> Result<Vec<AnalysisResul
     let mut results = Vec::new();
 
     for path in &paths {
+        #[cfg_attr(not(feature = "reverse-geocoding"), allow(unused_mut))]
         let mut result = analyze_file(path, config).await?;
 
         // Optional reverse geocoding (coordinates only, never the file)

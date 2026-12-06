@@ -30,7 +30,7 @@ A comprehensive metadata analysis tool for images and documents, featuring both 
 - **Timeline**: Chronological events per file (filesystem, EXIF, GPS)
 - **Duplicates**: SHA-256 duplicate groups from a batch scan
 - **Format Inspector**: Format identification + extractor status per file
-- **Settings**: Theme, geocoding, caching, output options
+- **Settings**: Theme, geocoding, caching, output options (editable, saved to config)
 - **Help**: Contextual keyboard shortcuts
 
 ### CLI Commands
@@ -83,15 +83,19 @@ metadata-tui tui          # Explicit TUI command
 
 Keyboard shortcuts (contextual, shown at bottom):
 - `↑↓` Navigate, `←→` Change tab/directory
-- `Enter` Select/Open/Analyze
-- `Space` Multi-select (Explorer, Batch)
+- `Enter` Select/Open/Analyze; toggle a setting (Settings)
+- `Space` Multi-select (Explorer)
 - `Tab`/`Shift+Tab` Switch panel focus
 - `/` Search/Filter
 - `?` Help, `q` Quit, `Esc` Back
 - `e` Explorer, `b` Batch, `s` Settings (Dashboard)
+- `c` Compare, `t` Timeline, `u` Duplicates, `f` Format inspector (Dashboard)
 - `1-5` Switch analysis tabs
-- `g` GPS detail, `h` Hash detail, `c` Copy
+- `g` GPS detail, `h` Hash detail, `c` Copy coordinates/hash
 - `o` Open file/map, `d` Toggle DMS/Decimal
+
+Settings changes are written to `metadata-tui.toml` in your platform config
+directory (`~/.config/metadata-tui.toml` on Linux).
 
 ### CLI Mode
 ```bash
