@@ -27,10 +27,16 @@ impl FormatInspectorScreen {
         frame.render_widget(block, area);
 
         let Some(result) = &app.current_result else {
-            let paragraph = Paragraph::new(Line::from(Span::styled(
-                "  Analyze a file to inspect its format",
-                theme.muted_text(),
-            )));
+            let paragraph = Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "  Analyze a file to inspect its format",
+                    theme.muted_text(),
+                )),
+                Line::from(Span::styled(
+                    "  Select a file with Enter to analyze it",
+                    theme.dim_text(),
+                )),
+            ]);
             frame.render_widget(paragraph, inner);
             return;
         };

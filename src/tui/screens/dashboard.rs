@@ -2,7 +2,7 @@
 
 use crate::tui::app::{App, FocusedPanel, Screen};
 use crate::tui::screens::CompareScreen;
-use crate::tui::widgets::{kv_line, section_block, summary_lines};
+use crate::tui::widgets::{empty_state, kv_line, section_block, summary_lines};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -203,12 +203,7 @@ impl DashboardScreen {
         let block = section_block(format!("Recent ({})", app.history.len()), is_focused, theme);
 
         if app.history.is_empty() {
-            let paragraph = Paragraph::new(vec![
-                Line::default(),
-                Line::from(Span::styled("  No recent files", theme.muted_text())),
-                Line::from(Span::styled("  Press e to browse", theme.dim_text())),
-            ])
-            .block(block);
+            let paragraph = empty_state(theme, "No recent files", "Press e to browse").block(block);
             frame.render_widget(paragraph, area);
             return;
         }
@@ -237,7 +232,7 @@ impl DashboardScreen {
         let theme = &app.theme;
         let is_focused = app.focused_panel == FocusedPanel::Overview;
 
-        let lines = if let Some(ref result) = app.current_result {
+        let paragraph = if let Some(ref result) = app.current_result {
             let info = &result.file_info;
             let mut lines = vec![
                 kv_line("name", info.name.clone(), theme),
@@ -256,17 +251,12 @@ impl DashboardScreen {
                 ));
             }
             lines.push(kv_line("sha256", short_hash(&result.hashes.sha256), theme));
-            lines
+            Paragraph::new(lines)
         } else {
-            vec![
-                Line::default(),
-                Line::from(Span::styled("  Select a file", theme.muted_text())),
-            ]
-        };
-
-        let paragraph = Paragraph::new(lines)
-            .block(section_block("Overview", is_focused, theme))
-            .wrap(Wrap { trim: false });
+            empty_state(theme, "Select a file", "")
+        }
+        .block(section_block("Overview", is_focused, theme))
+        .wrap(Wrap { trim: false });
 
         frame.render_widget(paragraph, area);
     }
@@ -274,34 +264,25 @@ impl DashboardScreen {
     fn render_metadata(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
         let is_focused = app.focused_panel == FocusedPanel::Metadata;
+        let offset = *self.metadata_scroll.borrow() as usize;
 
-        let lines = if let Some(ref result) = app.current_result {
+        let paragraph = if let Some(ref result) = app.current_result {
             if let Some(ref meta) = result.metadata {
                 let summary = meta.format_summary();
                 let lines = summary_lines(&summary, theme);
                 if lines.is_empty() {
-                    vec![Line::from(Span::styled(
-                        "  No EXIF metadata",
-                        theme.muted_text(),
-                    ))]
+                    empty_state(theme, "No EXIF metadata", "")
                 } else {
-                    lines
+                    Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>())
                 }
             } else {
-                vec![Line::from(Span::styled(
-                    "  No EXIF metadata",
-                    theme.muted_text(),
-                ))]
+                empty_state(theme, "No EXIF metadata", "")
             }
         } else {
-            vec![Line::from(Span::styled("  —", theme.dim_text()))]
-        };
-
-        let offset = *self.metadata_scroll.borrow() as usize;
-        let lines: Vec<Line> = lines.into_iter().skip(offset).collect();
-        let paragraph = Paragraph::new(lines)
-            .block(section_block("Metadata", is_focused, theme))
-            .wrap(Wrap { trim: false });
+            Paragraph::new(vec![Line::from(Span::styled("  —", theme.dim_text()))])
+        }
+        .block(section_block("Metadata", is_focused, theme))
+        .wrap(Wrap { trim: false });
 
         frame.render_widget(paragraph, area);
     }
@@ -309,32 +290,28 @@ impl DashboardScreen {
     fn render_gps(&self, frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
         let is_focused = app.focused_panel == FocusedPanel::Gps;
+        let offset = *self.gps_scroll.borrow() as usize;
 
-        let lines = if let Some(ref result) = app.current_result {
+        let paragraph = if let Some(ref result) = app.current_result {
             if let Some(ref gps) = result.gps {
                 if gps.has_coordinates() {
-                    summary_lines(&gps.format_summary(), theme)
+                    Paragraph::new(
+                        summary_lines(&gps.format_summary(), theme)
+                            .into_iter()
+                            .skip(offset)
+                            .collect::<Vec<_>>(),
+                    )
                 } else {
-                    vec![Line::from(Span::styled(
-                        "  No location data",
-                        theme.muted_text(),
-                    ))]
+                    empty_state(theme, "No location data", "")
                 }
             } else {
-                vec![Line::from(Span::styled(
-                    "  No location data",
-                    theme.muted_text(),
-                ))]
+                empty_state(theme, "No location data", "")
             }
         } else {
-            vec![Line::from(Span::styled("  —", theme.dim_text()))]
-        };
-
-        let offset = *self.gps_scroll.borrow() as usize;
-        let lines: Vec<Line> = lines.into_iter().skip(offset).collect();
-        let paragraph = Paragraph::new(lines)
-            .block(section_block("Location", is_focused, theme))
-            .wrap(Wrap { trim: false });
+            Paragraph::new(vec![Line::from(Span::styled("  —", theme.dim_text()))])
+        }
+        .block(section_block("Location", is_focused, theme))
+        .wrap(Wrap { trim: false });
 
         frame.render_widget(paragraph, area);
     }

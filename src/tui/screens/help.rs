@@ -77,7 +77,7 @@ impl HelpScreen {
             .iter()
             .map(|(key, action)| {
                 Row::new(vec![
-                    Cell::new(*key).style(theme.highlight_text()),
+                    Cell::new(*key).style(theme.muted_text()),
                     Cell::new(*action).style(theme.text()),
                 ])
             })

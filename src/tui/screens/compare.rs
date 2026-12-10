@@ -1,7 +1,7 @@
 //! Compare screen: diff the current result against the previous one.
 
 use crate::model::Comparison;
-use crate::tui::widgets::section_block;
+use crate::tui::widgets::{empty_state, section_block};
 use crate::tui::{app::App, theme::Theme};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -61,18 +61,14 @@ impl CompareScreen {
         frame.render_widget(block, area);
 
         let Some(comparison) = &self.comparison else {
-            let paragraph = Paragraph::new(vec![
-                Line::default(),
-                Line::from(Span::styled(
+            frame.render_widget(
+                empty_state(
+                    theme,
                     "Need two analyzed files to compare",
-                    theme.muted_text(),
-                )),
-                Line::from(Span::styled(
                     "Analyze more files, then reopen this screen",
-                    theme.dim_text(),
-                )),
-            ]);
-            frame.render_widget(paragraph, inner);
+                ),
+                inner,
+            );
             return;
         };
 

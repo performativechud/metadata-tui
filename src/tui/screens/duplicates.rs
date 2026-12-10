@@ -35,12 +35,21 @@ impl DuplicatesScreen {
 
         let mut lines = Vec::new();
         if groups.is_empty() {
-            let message = if app.history.len() < 2 {
-                "  Analyze at least two files to detect duplicates"
+            if app.history.len() < 2 {
+                lines.push(Line::from(Span::styled(
+                    "  Analyze at least two files to detect duplicates",
+                    theme.muted_text(),
+                )));
+                lines.push(Line::from(Span::styled(
+                    "  Press a on files to build a history",
+                    theme.dim_text(),
+                )));
             } else {
-                "  No duplicate files in the analyzed history"
-            };
-            lines.push(Line::from(Span::styled(message, theme.muted_text())));
+                lines.push(Line::from(Span::styled(
+                    "  No duplicate files in the analyzed history",
+                    theme.muted_text(),
+                )));
+            }
         } else {
             let wasted: u64 = groups
                 .iter()

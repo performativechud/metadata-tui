@@ -478,3 +478,25 @@ async fn empty_hash_does_not_panic_on_analysis_screens() {
         terminal.draw(|f| app.render(f)).unwrap();
     }
 }
+
+/// The dashboard empty states must render real text (via `empty_state`), so
+/// polish cannot regress into silent blank panels.
+#[tokio::test]
+async fn dashboard_empty_states_render_copy() {
+    use ratatui::{backend::TestBackend, Terminal};
+
+    let mut app = app().await;
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| app.render(f)).unwrap();
+    let buffer = terminal.backend().buffer();
+
+    let content: String = buffer
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>()
+        .replace('\0', "");
+    assert!(content.contains("No recent files"), "recent empty state");
+    assert!(content.contains("Press e to browse"), "recent hint");
+    assert!(content.contains("Select a file"), "overview empty state");
+}

@@ -2,7 +2,7 @@
 
 use crate::tui::app::{App, FocusedPanel};
 use crate::tui::theme::Theme;
-use crate::tui::widgets::section_block;
+use crate::tui::widgets::{empty_state, section_block};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -381,12 +381,11 @@ impl FileExplorerScreen {
 
         if self.entries.is_empty() {
             let message = if self.filter.is_empty() {
-                "  Empty directory"
+                "Empty directory"
             } else {
-                "  No matches"
+                "No matches"
             };
-            let paragraph =
-                Paragraph::new(Line::from(Span::styled(message, theme.muted_text()))).block(block);
+            let paragraph = empty_state(theme, message, "").block(block);
             frame.render_widget(paragraph, area);
             return;
         }

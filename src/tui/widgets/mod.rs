@@ -32,6 +32,28 @@ pub fn kv_line(label: &str, value: impl Into<String>, theme: &Theme) -> Line<'st
     ])
 }
 
+/// Build a borderless empty-state paragraph: a muted message plus a dim
+/// hint, both indented to match `kv_line`.
+pub fn empty_state(theme: &Theme, message: &str, hint: &str) -> Paragraph<'static> {
+    let mut line = Line::from(Span::styled(format!("  {}", message), theme.muted_text()));
+    if line.width() == 0 {
+        line = Line::from(Span::styled("  —", theme.muted_text()));
+    }
+    let mut lines = vec![line];
+    if !hint.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("  {}", hint),
+            theme.dim_text(),
+        )));
+    }
+    Paragraph::new(lines)
+}
+
+/// Group heading inside a section, aligned to the section gutter.
+pub fn group_heading(text: &str, theme: &Theme) -> Line<'static> {
+    Line::from(Span::styled(text.to_string(), theme.group()))
+}
+
 /// Convert a `Key: value` summary into aligned label/value lines.
 pub fn summary_lines(content: &str, theme: &Theme) -> Vec<Line<'static>> {
     content

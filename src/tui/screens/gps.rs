@@ -3,12 +3,12 @@
 use crate::gps::GpsData;
 use crate::tui::app::App;
 use crate::tui::theme::Theme;
-use crate::tui::widgets::{kv_line, section_block};
+use crate::tui::widgets::{empty_state, group_heading, kv_line, section_block};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::Rect,
-    text::{Line, Span},
+    text::Line,
     widgets::{Paragraph, Wrap},
     Frame,
 };
@@ -102,59 +102,66 @@ impl GpsScreen {
     pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         let theme = &app.theme;
 
+        // Empty states render with the section title; detail content supplies
+        // its own group headings.
+        let block = |theme: &Theme| section_block("Location", false, theme);
+
         let gps = match &app.current_result {
             Some(r) => r.gps.as_ref(),
             None => {
-                let paragraph = Paragraph::new(vec![
-                    Line::default(),
-                    Line::from(Span::styled("  No file selected", theme.muted_text())),
-                ])
-                .block(section_block("Location", false, theme));
-                frame.render_widget(paragraph, area);
+                frame.render_widget(
+                    empty_state(
+                        theme,
+                        "No file selected",
+                        "Open a file to view its embedded location data.",
+                    )
+                    .block(block(theme)),
+                    area,
+                );
                 return;
             }
         };
 
         let lines = match gps {
-            Some(gps) => app.gps.detail_lines(gps, theme),
-            None => vec![Line::from(Span::styled(
-                "  No GPS data available in this file",
-                theme.muted_text(),
-            ))],
+            Some(gps) if gps.has_coordinates() => app.gps.detail_lines(gps, theme),
+            Some(_) => {
+                frame.render_widget(
+                    empty_state(
+                        theme,
+                        "No GPS coordinates found in this file.",
+                        "The file may not have embedded location data.",
+                    )
+                    .block(block(theme)),
+                    area,
+                );
+                return;
+            }
+            None => {
+                frame.render_widget(
+                    empty_state(
+                        theme,
+                        "No GPS data available in this file",
+                        "The file did not yield a GPS segment.",
+                    )
+                    .block(block(theme)),
+                    area,
+                );
+                return;
+            }
         };
-
-        // Only the empty states get a section title; detail content supplies
-        // its own group headings.
-        let show_title = !gps.is_some_and(|g| g.has_coordinates());
 
         let offset = app.gps.scroll as usize;
         let visible: Vec<Line> = lines.into_iter().skip(offset).collect();
-        let mut paragraph = Paragraph::new(visible)
+        let paragraph = Paragraph::new(visible)
             .wrap(Wrap { trim: false })
             .style(theme.text());
-        if show_title {
-            paragraph = paragraph.block(section_block("Location", false, theme));
-        }
-
         frame.render_widget(paragraph, area);
     }
 
     fn detail_lines(&self, gps: &GpsData, theme: &Theme) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
 
-        if !gps.has_coordinates() {
-            lines.push(Line::from(Span::styled(
-                "No GPS coordinates found in this file.",
-                theme.text(),
-            )));
-            lines.push(Line::from(Span::styled(
-                "The file may not have embedded location data.",
-                theme.muted_text(),
-            )));
-            return lines;
-        }
-
-        lines.push(heading("Coordinates", theme));
+        lines.push(group_heading("Coordinates", theme));
         if self.show_dms {
             lines.push(kv_line("dms", gps.format_dms(), theme));
             lines.push(kv_line("decimal", gps.format_decimal(), theme));
@@ -165,7 +172,7 @@ impl GpsScreen {
 
         if let Some(alt) = gps.altitude {
             lines.push(Line::default());
-            lines.push(heading("Altitude", theme));
+            lines.push(group_heading("Altitude", theme));
             lines.push(kv_line(
                 "altitude",
                 format!("{:.1} m ({:.1} ft)", alt, alt * 3.28084),
@@ -186,7 +193,7 @@ impl GpsScreen {
 
         if gps.timestamp.is_some() || gps.date_stamp.is_some() {
             lines.push(Line::default());
-            lines.push(heading("Timestamp", theme));
+            lines.push(group_heading("Timestamp", theme));
             if let Some(ts) = gps.timestamp {
                 lines.push(kv_line(
                     "gps time",
@@ -217,19 +224,19 @@ impl GpsScreen {
         }
         if !movement.is_empty() {
             lines.push(Line::default());
-            lines.push(heading("Movement", theme));
+            lines.push(group_heading("Movement", theme));
             lines.extend(movement);
         }
 
         if let Some(ref addr) = gps.address {
             lines.push(Line::default());
-            lines.push(heading("Address", theme));
+            lines.push(group_heading("Address", theme));
             lines.push(kv_line("address", addr.clone(), theme));
         }
 
         if gps.processing_method.is_some() || gps.map_datum.is_some() {
             lines.push(Line::default());
-            lines.push(heading("Processing", theme));
+            lines.push(group_heading("Processing", theme));
             if let Some(ref method) = gps.processing_method {
                 lines.push(kv_line("method", method.clone(), theme));
             }
@@ -240,10 +247,6 @@ impl GpsScreen {
 
         lines
     }
-}
-
-fn heading(text: &str, theme: &Theme) -> Line<'static> {
-    Line::from(Span::styled(text.to_string(), theme.group()))
 }
 
 impl Default for GpsScreen {

@@ -1,8 +1,9 @@
 //! File analysis detail screen
 
 use crate::tui::app::{App, Screen};
-use crate::tui::theme::Theme;
-use crate::tui::widgets::{kv_line, scrolled_paragraph, section_block, summary_lines};
+use crate::tui::widgets::{
+    empty_state, group_heading, kv_line, scrolled_paragraph, section_block, summary_lines,
+};
 use crate::AnalysisResult;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -151,15 +152,9 @@ impl FileAnalysisScreen {
         let result = match &app.current_result {
             Some(r) => r,
             None => {
-                let paragraph = Paragraph::new(vec![
-                    Line::default(),
-                    Line::from(Span::styled("  No file selected", theme.muted_text())),
-                    Line::from(Span::styled(
-                        "  Analyze a file to inspect it",
-                        theme.dim_text(),
-                    )),
-                ])
-                .block(section_block("Analysis", false, theme));
+                let paragraph =
+                    empty_state(theme, "No file selected", "Analyze a file to inspect it")
+                        .block(section_block("Analysis", false, theme));
                 frame.render_widget(paragraph, area);
                 return;
             }
@@ -213,7 +208,7 @@ impl FileAnalysisScreen {
         let theme = &app.theme;
         let info = &result.file_info;
 
-        let mut lines = vec![heading("File", theme)];
+        let mut lines = vec![group_heading("File", theme)];
         lines.push(kv_line("name", info.name.clone(), theme));
         lines.push(kv_line("path", info.path.display().to_string(), theme));
         lines.push(kv_line("format", info.mime_type.clone(), theme));
@@ -237,7 +232,7 @@ impl FileAnalysisScreen {
         }
 
         lines.push(Line::default());
-        lines.push(heading("Timestamps", theme));
+        lines.push(group_heading("Timestamps", theme));
         if let Some(created) = info.created {
             lines.push(kv_line(
                 "created",
@@ -262,7 +257,7 @@ impl FileAnalysisScreen {
 
         if let Some(ref meta) = result.metadata {
             lines.push(Line::default());
-            lines.push(heading("Camera", theme));
+            lines.push(group_heading("Camera", theme));
             if let Some(ref make) = meta.make {
                 lines.push(kv_line("make", make.clone(), theme));
             }
@@ -285,7 +280,7 @@ impl FileAnalysisScreen {
         }
 
         lines.push(Line::default());
-        lines.push(heading("Location", theme));
+        lines.push(group_heading("Location", theme));
         if let Some(ref gps) = result.gps {
             if gps.has_coordinates() {
                 lines.push(kv_line("coordinates", gps.format_decimal(), theme));
@@ -297,7 +292,7 @@ impl FileAnalysisScreen {
         }
 
         lines.push(Line::default());
-        lines.push(heading("Integrity", theme));
+        lines.push(group_heading("Integrity", theme));
         let sha = &result.hashes.sha256;
         let sha_display = if sha.is_empty() {
             "not computed".to_string()
@@ -420,10 +415,6 @@ impl FileAnalysisScreen {
 
         frame.render_widget(paragraph, area);
     }
-}
-
-fn heading(text: &str, theme: &Theme) -> Line<'static> {
-    Line::from(Span::styled(text.to_string(), theme.group()))
 }
 
 impl Default for FileAnalysisScreen {

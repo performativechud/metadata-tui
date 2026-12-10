@@ -1,7 +1,7 @@
 //! Batch analysis screen
 
 use crate::tui::app::App;
-use crate::tui::widgets::section_block;
+use crate::tui::widgets::{empty_state, section_block};
 use crate::AnalysisResult;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -339,11 +339,7 @@ impl BatchScreen {
         let block = section_block(format!("Files ({})", self.files.len()), false, theme);
 
         if self.files.is_empty() {
-            let paragraph = Paragraph::new(vec![
-                Line::default(),
-                Line::from(Span::styled("  No files queued", theme.muted_text())),
-            ])
-            .block(block);
+            let paragraph = empty_state(theme, "No files queued", "").block(block);
             frame.render_widget(paragraph, area);
             return;
         }
