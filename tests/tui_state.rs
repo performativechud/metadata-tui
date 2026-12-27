@@ -41,6 +41,121 @@ async fn quit_shortcut() {
 }
 
 #[tokio::test]
+async fn ctrl_c_quits() {
+    let mut app = app().await;
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(!app.running);
+}
+
+#[tokio::test]
+async fn ctrl_c_quits_while_filter_active() {
+    let mut app = app().await;
+    app.current_screen = Screen::FileExplorer;
+    app.handle_key(key(KeyCode::Char('/'))).await.unwrap();
+    assert!(app.file_explorer.filter_active);
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(!app.running);
+}
+
+#[tokio::test]
+async fn settings_save_writes_explicit_config_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("custom.toml");
+
+    let mut app = app().await;
+    app.config_path = Some(path.clone());
+    app.current_screen = Screen::Settings;
+
+    app.handle_key(key(KeyCode::Enter)).await.unwrap();
+    assert!(path.exists());
+}
+
+fn sample_result(path: &str, name: &str) -> metadata_tui::AnalysisResult {
+    metadata_tui::AnalysisResult {
+        file_info: metadata_tui::FileInfo {
+            path: std::path::PathBuf::from(path),
+            name: name.to_string(),
+            extension: None,
+            mime_type: "image/jpeg".to_string(),
+            size: 1,
+            created: None,
+            modified: None,
+            accessed: None,
+            dimensions: None,
+            format: None,
+        },
+        metadata: None,
+        gps: None,
+        hashes: metadata_tui::hashing::FileHashes {
+            sha256: "ab".repeat(32),
+            size: 1,
+        },
+        analysis_notes: Vec::new(),
+        document: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn explorer_analysis_result_opens_analysis_screen() {
+    let mut app = app().await;
+    app.current_screen = Screen::FileExplorer;
+    app.update_result(sample_result("/tmp/a.jpg", "a.jpg"));
+    assert_eq!(app.current_screen, Screen::FileAnalysis);
+}
+
+#[tokio::test]
+async fn batch_enter_opens_completed_result() {
+    use metadata_tui::tui::screens::batch::{BatchFile, BatchStatus};
+
+    let mut app = app().await;
+    app.current_screen = Screen::Batch;
+    app.batch.files.push(BatchFile {
+        path: std::path::PathBuf::from("/tmp/a.jpg"),
+        name: "a.jpg".to_string(),
+        size: 1,
+        status: BatchStatus::Complete,
+        result: Some(sample_result("/tmp/a.jpg", "a.jpg")),
+        error: None,
+    });
+
+    app.handle_key(key(KeyCode::Enter)).await.unwrap();
+    assert_eq!(app.current_screen, Screen::FileAnalysis);
+    assert!(app.current_result.is_some());
+}
+
+#[tokio::test]
+async fn explorer_jumps_with_home_end_and_page_keys() {
+    use metadata_tui::tui::screens::file_explorer::DirEntry;
+
+    let mut app = app().await;
+    app.current_screen = Screen::FileExplorer;
+    for name in ["a", "b", "c"] {
+        app.file_explorer.entries.push(DirEntry {
+            path: std::path::PathBuf::from(name),
+            name: name.to_string(),
+            is_dir: false,
+            size: 0,
+            modified: None,
+            is_image: false,
+        });
+    }
+
+    app.handle_key(key(KeyCode::End)).await.unwrap();
+    assert_eq!(app.file_explorer.list_state.borrow().selected(), Some(2));
+    app.handle_key(key(KeyCode::PageUp)).await.unwrap();
+    assert_eq!(app.file_explorer.list_state.borrow().selected(), Some(0));
+    app.handle_key(key(KeyCode::PageDown)).await.unwrap();
+    assert_eq!(app.file_explorer.list_state.borrow().selected(), Some(2));
+    app.handle_key(key(KeyCode::Home)).await.unwrap();
+    assert_eq!(app.file_explorer.list_state.borrow().selected(), Some(0));
+}
+
+#[tokio::test]
 async fn focus_cycles_forward_and_back() {
     let mut app = app().await;
 

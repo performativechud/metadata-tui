@@ -59,7 +59,7 @@ impl HelpScreen {
             ("Tab / Shift+Tab", "Switch focused panel"),
             ("/", "Filter files (Esc clears)"),
             ("?", "This help"),
-            ("q", "Quit application"),
+            ("q / Ctrl+C", "Quit application"),
             ("Esc", "Go back / close"),
             ("r", "Refresh / reanalyze"),
             ("o", "Open file"),
@@ -83,7 +83,7 @@ impl HelpScreen {
             })
             .collect();
 
-        let table = Table::new(table_rows, [Constraint::Length(18), Constraint::Min(0)])
+        let table = Table::new(table_rows, [Constraint::Length(20), Constraint::Min(0)])
             .column_spacing(2)
             .block(section_block("Keyboard shortcuts", false, theme))
             .style(theme.text());

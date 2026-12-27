@@ -1,6 +1,6 @@
 //! Batch analysis screen
 
-use crate::tui::app::App;
+use crate::tui::app::{App, Screen};
 use crate::tui::widgets::{empty_state, section_block};
 use crate::AnalysisResult;
 use anyhow::Result;
@@ -101,10 +101,7 @@ impl BatchScreen {
                     .unwrap_or("")
                     .to_lowercase();
 
-                if matches!(
-                    ext.as_str(),
-                    "jpg" | "jpeg" | "tiff" | "tif" | "png" | "webp" | "pdf"
-                ) {
+                if crate::extractor::is_known_extension(&ext) {
                     let metadata = entry.metadata()?;
                     self.files.push(BatchFile {
                         path: path.to_path_buf(),
@@ -147,9 +144,6 @@ impl BatchScreen {
                 let len = app.batch.files.len().saturating_sub(1);
                 app.batch.list_state.borrow_mut().select(Some(len));
             }
-            (KeyCode::Char(' '), KeyModifiers::NONE) => {
-                app.batch.toggle_select();
-            }
             (KeyCode::Char('a'), KeyModifiers::NONE) => {
                 if !app.batch.is_processing {
                     let pending: Vec<PathBuf> = app
@@ -181,14 +175,20 @@ impl BatchScreen {
                     }
                 }
             }
-            (KeyCode::Char('x'), KeyModifiers::NONE) => {
-                app.batch.clear_selection();
-            }
             (KeyCode::Char('c'), KeyModifiers::NONE) => {
                 app.batch.clear_all().await;
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
-                app.batch.view_selected(&mut app.status).await;
+                let selected = app.batch.list_state.borrow().selected();
+                let result = selected
+                    .and_then(|i| app.batch.files.get(i))
+                    .and_then(|file| file.result.clone());
+                if let Some(result) = result {
+                    app.update_result(result);
+                    app.current_screen = Screen::FileAnalysis;
+                } else if let Some(file) = selected.and_then(|i| app.batch.files.get(i)) {
+                    app.set_status(format!("No result for {}", file.name));
+                }
             }
             (KeyCode::Char('r'), KeyModifiers::NONE) => {
                 app.batch.retry_failed().await;
@@ -216,14 +216,6 @@ impl BatchScreen {
         } else if !self.files.is_empty() {
             self.list_state.borrow_mut().select(Some(0));
         }
-    }
-
-    fn toggle_select(&self) {
-        // Not implemented - could add multi-select for batch
-    }
-
-    fn clear_selection(&self) {
-        // Clear any selection
     }
 
     async fn clear_all(&mut self) {
@@ -270,19 +262,6 @@ impl BatchScreen {
         self.is_processing = false;
         self.current_file.clear();
         *status = "Batch complete".to_string();
-    }
-
-    async fn view_selected(&mut self, status: &mut String) {
-        let sel = self.list_state.borrow().selected();
-        if let Some(selected) = sel {
-            if selected < self.files.len() {
-                let file = &self.files[selected];
-                if file.status == BatchStatus::Complete {
-                    // In real implementation, would load the result
-                    *status = format!("Viewing: {}", file.name);
-                }
-            }
-        }
     }
 
     async fn retry_failed(&mut self) {

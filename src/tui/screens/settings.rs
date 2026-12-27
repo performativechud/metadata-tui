@@ -257,7 +257,11 @@ impl SettingsScreen {
                     } else {
                         crate::tui::theme::Theme::default()
                     };
-                    match crate::config::save_config(&app.config).await {
+                    let save_result = match app.config_path.as_deref() {
+                        Some(path) => crate::config::save_config_to(path, &app.config).await,
+                        None => crate::config::save_config(&app.config).await,
+                    };
+                    match save_result {
                         Ok(()) => app.set_status(format!("{} (saved)", message)),
                         Err(e) => {
                             app.set_status(message);

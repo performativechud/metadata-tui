@@ -41,39 +41,51 @@ pub struct Cli {
 #[derive(Subcommand, Debug)]
 pub enum Commands {
     /// Analyze file metadata comprehensively
+    #[command(visible_alias = "a")]
     Analyze(AnalyzeArgs),
 
     /// Extract GPS/location data from files
+    #[command(visible_alias = "g")]
     Gps(GpsArgs),
 
     /// Show basic file information
+    #[command(visible_alias = "i")]
     Info(InfoArgs),
 
     /// Calculate file hashes
+    #[command(visible_alias = "h")]
     Hash(HashArgs),
 
     /// Batch analyze multiple files/directories
+    #[command(visible_alias = "b")]
     Batch(BatchArgs),
 
     /// List supported file formats
+    #[command(visible_alias = "fmt")]
     Formats,
 
     /// Launch the TUI interface
+    #[command(visible_alias = "ui")]
     Tui,
 
     /// Compare two files
+    #[command(visible_aliases = ["cmp", "diff"])]
     Compare(CompareArgs),
 
     /// Find duplicate files
+    #[command(visible_aliases = ["dup", "d"])]
     Duplicates(BatchArgs),
 
     /// Build metadata timeline
+    #[command(visible_alias = "t")]
     Timeline(InfoArgs),
 
     /// Identify file format
+    #[command(visible_alias = "id")]
     Identify(InfoArgs),
 
     /// Scan directory (alias for analyze)
+    #[command(visible_alias = "s")]
     Scan(AnalyzeArgs),
 }
 

@@ -23,13 +23,17 @@ fn is_interactive() -> bool {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    // Load configuration
-    let config = config::load_config().await.unwrap_or_default();
+    // Load configuration (explicit --config must fail loudly if unreadable)
+    let config_path = cli.config.clone();
+    let config = match config_path.as_deref() {
+        Some(path) => config::load_config_from(path).await?,
+        None => config::load_config().await.unwrap_or_default(),
+    };
 
     // If no subcommand provided, launch TUI (if interactive)
     if cli.command.is_none() {
         if is_interactive() {
-            return tui::run(config).await;
+            return tui::run(config, config_path).await;
         } else {
             // Non-interactive: show help
             Cli::command().print_help()?;
@@ -96,8 +100,10 @@ async fn main() -> Result<()> {
             emit(output, cli_output.as_deref()).await?;
         }
         Commands::Identify(args) => {
+            let paths =
+                collect_paths(&args.paths, &args.recursive, &config.scanning, false).await?;
             let mut infos = Vec::new();
-            for path in &args.paths {
+            for path in &paths {
                 let info = metadata_tui::identify::identify_path(path).await?;
                 infos.push((path.display().to_string(), info));
             }
@@ -116,7 +122,7 @@ async fn main() -> Result<()> {
         }
         Commands::Tui => {
             if is_interactive() {
-                return tui::run(config).await;
+                return tui::run(config, config_path).await;
             } else {
                 eprintln!("TUI requires an interactive terminal");
                 std::process::exit(1);
@@ -213,20 +219,27 @@ fn format_identify_text(infos: &[(String, metadata_tui::model::FormatInfo)]) -> 
     out
 }
 
-async fn run_analyze(args: &AnalyzeArgs, config: &AppConfig) -> Result<Vec<AnalysisResult>> {
-    let paths = collect_paths(&args.paths, &args.recursive, &config.scanning).await?;
-    let mut results = Vec::new();
+async fn run_paths(
+    paths: &[PathBuf],
+    recursive: &bool,
+    config: &AppConfig,
+) -> Result<Vec<AnalysisResult>> {
+    let paths = collect_paths(paths, recursive, &config.scanning, true).await?;
+    let mut results = Vec::with_capacity(paths.len());
 
     for path in &paths {
-        let result = analyze_file(path, config).await?;
-        results.push(result);
+        results.push(analyze_file(path, config).await?);
     }
 
     Ok(results)
 }
 
+async fn run_analyze(args: &AnalyzeArgs, config: &AppConfig) -> Result<Vec<AnalysisResult>> {
+    run_paths(&args.paths, &args.recursive, config).await
+}
+
 async fn run_gps(args: &GpsArgs, config: &AppConfig) -> Result<Vec<AnalysisResult>> {
-    let paths = collect_paths(&args.paths, &args.recursive, &config.scanning).await?;
+    let paths = collect_paths(&args.paths, &args.recursive, &config.scanning, true).await?;
     let mut results = Vec::new();
 
     for path in &paths {
@@ -262,31 +275,15 @@ async fn run_gps(args: &GpsArgs, config: &AppConfig) -> Result<Vec<AnalysisResul
 }
 
 async fn run_info(args: &InfoArgs, config: &AppConfig) -> Result<Vec<AnalysisResult>> {
-    let paths = collect_paths(&args.paths, &args.recursive, &config.scanning).await?;
-    let mut results = Vec::new();
-
-    for path in &paths {
-        let result = analyze_file(path, config).await?;
-        results.push(result);
-    }
-
-    Ok(results)
+    run_paths(&args.paths, &args.recursive, config).await
 }
 
 async fn run_hash(args: &HashArgs, config: &AppConfig) -> Result<Vec<AnalysisResult>> {
-    let paths = collect_paths(&args.paths, &args.recursive, &config.scanning).await?;
-    let mut results = Vec::new();
-
-    for path in &paths {
-        let result = analyze_file(path, config).await?;
-        results.push(result);
-    }
-
-    Ok(results)
+    run_paths(&args.paths, &args.recursive, config).await
 }
 
 async fn run_batch(args: &BatchArgs, config: &AppConfig) -> Result<Vec<AnalysisResult>> {
-    let paths = collect_paths(&args.paths, &args.recursive, &config.scanning).await?;
+    let paths = collect_paths(&args.paths, &args.recursive, &config.scanning, true).await?;
 
     let results = analyze_batch(&paths, config, None).await?;
 
@@ -297,6 +294,7 @@ async fn collect_paths(
     paths: &[PathBuf],
     recursive: &bool,
     scanning: &ScanningConfig,
+    known_only: bool,
 ) -> Result<Vec<PathBuf>> {
     let mut collected = Vec::new();
 
@@ -308,7 +306,8 @@ async fn collect_paths(
 
             for entry in walker {
                 let entry = entry?;
-                if entry.file_type().is_file() && is_supported_format(entry.path()) {
+                if entry.file_type().is_file() && (!known_only || is_supported_format(entry.path()))
+                {
                     collected.push(entry.path().to_path_buf());
                 }
             }

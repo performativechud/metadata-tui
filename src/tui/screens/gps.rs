@@ -63,7 +63,11 @@ impl GpsScreen {
                             } else {
                                 gps.format_decimal()
                             };
-                            app.set_status(format!("Copied coordinates: {}", coords));
+                            if crate::tui::widgets::copy_to_clipboard(&coords) {
+                                app.set_status(format!("Copied coordinates: {}", coords));
+                            } else {
+                                app.set_status(format!("Clipboard unavailable: {}", coords));
+                            }
                         }
                     }
                 }

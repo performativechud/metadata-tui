@@ -22,6 +22,54 @@ fn create_test_jpeg() -> NamedTempFile {
     file
 }
 
+#[test]
+fn test_short_command_aliases_parse() {
+    use clap::Parser;
+    use metadata_tui::cli::{Cli, Commands};
+
+    let parse = |args: &[&str]| {
+        Cli::try_parse_from(std::iter::once("metadata-tui").chain(args.iter().copied()))
+            .unwrap()
+            .command
+            .unwrap()
+    };
+
+    assert!(matches!(parse(&["a", "x.jpg"]), Commands::Analyze(_)));
+    assert!(matches!(parse(&["g", "x.jpg"]), Commands::Gps(_)));
+    assert!(matches!(parse(&["i", "x.jpg"]), Commands::Info(_)));
+    assert!(matches!(parse(&["h", "x.jpg"]), Commands::Hash(_)));
+    assert!(matches!(parse(&["b", "."]), Commands::Batch(_)));
+    assert!(matches!(parse(&["cmp", "a", "b"]), Commands::Compare(_)));
+    assert!(matches!(parse(&["dup", "."]), Commands::Duplicates(_)));
+    assert!(matches!(parse(&["t", "."]), Commands::Timeline(_)));
+    assert!(matches!(parse(&["id", "."]), Commands::Identify(_)));
+    assert!(matches!(parse(&["fmt"]), Commands::Formats));
+    assert!(matches!(parse(&["ui"]), Commands::Tui));
+}
+
+#[tokio::test]
+async fn test_config_explicit_path_missing_is_error() {
+    let missing = std::env::temp_dir().join("metadata-tui-does-not-exist.toml");
+    let _ = std::fs::remove_file(&missing);
+    assert!(metadata_tui::config::load_config_from(&missing)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn test_config_explicit_path_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested").join("custom.toml");
+    let mut config = AppConfig::default();
+    config.theme.name = "high_contrast".to_string();
+
+    metadata_tui::config::save_config_to(&path, &config)
+        .await
+        .unwrap();
+    let loaded = metadata_tui::config::load_config_from(&path).await.unwrap();
+    assert_eq!(loaded.theme.name, "high_contrast");
+}
+
 #[tokio::test]
 async fn test_analyze_minimal_jpeg() {
     let file = create_test_jpeg();

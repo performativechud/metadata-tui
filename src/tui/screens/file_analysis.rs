@@ -97,14 +97,13 @@ impl FileAnalysisScreen {
             }
             (KeyCode::Char('c'), KeyModifiers::NONE) => {
                 if let Some(ref result) = app.current_result {
-                    // Copy hash to clipboard (would need clipboard integration)
-                    if result.hashes.sha256.is_empty() {
+                    let sha = &result.hashes.sha256;
+                    if sha.is_empty() {
                         app.set_status("Hash not computed".to_string());
+                    } else if crate::tui::widgets::copy_to_clipboard(sha) {
+                        app.set_status(format!("Copied SHA-256: {}...", &sha[..16.min(sha.len())]));
                     } else {
-                        app.set_status(format!(
-                            "Copied SHA-256: {}...",
-                            &result.hashes.sha256[..16.min(result.hashes.sha256.len())]
-                        ));
+                        app.set_status(format!("Clipboard unavailable: {}", sha));
                     }
                 }
             }

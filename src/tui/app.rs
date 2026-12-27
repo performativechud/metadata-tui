@@ -25,6 +25,8 @@ use tokio::sync::mpsc;
 pub struct App {
     /// Application configuration
     pub config: AppConfig,
+    /// Explicit config file path from `--config` (default path when None)
+    pub config_path: Option<PathBuf>,
     /// Current theme
     pub theme: Theme,
     /// Current screen
@@ -164,6 +166,7 @@ impl App {
 
         Ok(Self {
             config,
+            config_path: None,
             theme,
             current_screen: Screen::Dashboard,
             file_explorer,
@@ -196,6 +199,11 @@ impl App {
 
     /// Handle a key event
     pub async fn handle_key(&mut self, key: KeyEvent) -> Result<()> {
+        // Ctrl+C quits even while typing in a filter.
+        if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+            self.running = false;
+            return Ok(());
+        }
         // Filter input owns the keyboard so typing cannot trigger global shortcuts.
         if self.current_screen == Screen::FileExplorer && self.file_explorer.filter_active {
             FileExplorerScreen::handle_key(key, self).await?;
@@ -374,6 +382,9 @@ impl App {
         *self.dashboard.gps_scroll.borrow_mut() = 0;
         self.status = "Analysis complete".to_string();
         self.error = None;
+        if self.current_screen == Screen::FileExplorer {
+            self.current_screen = Screen::FileAnalysis;
+        }
     }
 
     /// Set error
@@ -459,14 +470,22 @@ impl App {
 
     /// Render the one-line header
     fn render_header(&self, frame: &mut Frame, area: Rect) {
-        let line = Line::from(vec![
+        let mut spans = vec![
             Span::styled("metadata", self.theme.title_text()),
             Span::styled(" tui", self.theme.muted_text()),
             Span::styled("   ", self.theme.dim_text()),
             Span::styled(self.current_screen.label(), self.theme.subtitle_text()),
-        ]);
+        ];
+        if let Some(name) = self
+            .current_result
+            .as_ref()
+            .map(|r| r.file_info.name.as_str())
+        {
+            spans.push(Span::styled("   ", self.theme.dim_text()));
+            spans.push(Span::styled(name.to_string(), self.theme.muted_text()));
+        }
 
-        let paragraph = Paragraph::new(line).style(self.theme.canvas());
+        let paragraph = Paragraph::new(Line::from(spans)).style(self.theme.canvas());
         frame.render_widget(paragraph, area);
     }
 
@@ -504,6 +523,7 @@ impl App {
             Screen::Gps => vec![("d", "dms"), ("o", "map"), ("c", "copy"), ("?", "help")],
             Screen::Batch => vec![
                 ("a", "analyze"),
+                ("Enter", "view"),
                 ("c", "clear"),
                 ("r", "retry"),
                 ("?", "help"),

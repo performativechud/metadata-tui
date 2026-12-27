@@ -32,9 +32,10 @@ impl Drop for TerminalGuard {
 }
 
 /// Run the TUI application
-pub async fn run(config: AppConfig) -> Result<()> {
+pub async fn run(config: AppConfig, config_path: Option<std::path::PathBuf>) -> Result<()> {
     // Build state before touching the terminal so startup errors leave it untouched.
     let mut app = App::new(config).await?;
+    app.config_path = config_path;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<BackgroundTask>();
     app.set_task_sender(tx);
@@ -60,26 +61,33 @@ async fn run_event_loop(
     app: &mut App,
     task_rx: &mut mpsc::UnboundedReceiver<BackgroundTask>,
 ) -> Result<()> {
+    let mut dirty = true;
     loop {
-        terminal.draw(|f| app.render(f))?;
+        if dirty {
+            terminal.draw(|f| app.render(f))?;
+            dirty = false;
+        }
 
         // Process background tasks
         while let Ok(task) = task_rx.try_recv() {
             handle_background_task(app, task).await;
+            dirty = true;
+        }
+        if dirty {
+            continue;
         }
 
-        // Wait for events with a timeout to allow background work
-        let event = wait_for_event().await?;
-
-        match event {
-            CrosstermEvent::Key(key_event) => {
-                app.handle_key(key_event).await?;
-            }
-            CrosstermEvent::Resize(_, _) => {
-                // Handle terminal resize
-            }
-            CrosstermEvent::Mouse(_) => {
-                // Mouse support - could add later
+        // Wait for input; redraw only when something actually changed.
+        if let Some(event) = wait_for_event().await? {
+            match event {
+                CrosstermEvent::Key(key_event) => {
+                    app.handle_key(key_event).await?;
+                    dirty = true;
+                }
+                CrosstermEvent::Resize(_, _) => {
+                    dirty = true;
+                }
+                CrosstermEvent::Mouse(_) => {}
             }
         }
 
@@ -99,22 +107,22 @@ enum CrosstermEvent {
     Mouse(crossterm::event::MouseEvent),
 }
 
-/// Wait for an event
-async fn wait_for_event() -> Result<CrosstermEvent> {
+/// Wait for an event; `None` on poll timeout.
+async fn wait_for_event() -> Result<Option<CrosstermEvent>> {
     let timeout = Duration::from_millis(50);
 
     // Poll crossterm events (blocking with short timeout)
     let has_event = event::poll(timeout)?;
 
     if has_event {
-        match event::read()? {
-            Event::Key(k) => Ok(CrosstermEvent::Key(k)),
-            Event::Resize(w, h) => Ok(CrosstermEvent::Resize(w, h)),
-            Event::Mouse(m) => Ok(CrosstermEvent::Mouse(m)),
-            _ => Ok(CrosstermEvent::Resize(0, 0)),
-        }
+        Ok(match event::read()? {
+            Event::Key(k) => Some(CrosstermEvent::Key(k)),
+            Event::Resize(w, h) => Some(CrosstermEvent::Resize(w, h)),
+            Event::Mouse(m) => Some(CrosstermEvent::Mouse(m)),
+            _ => None,
+        })
     } else {
-        Ok(CrosstermEvent::Resize(0, 0))
+        Ok(None)
     }
 }
 

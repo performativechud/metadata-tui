@@ -36,22 +36,22 @@ A comprehensive metadata analysis tool for images and documents, featuring both 
 ### CLI Commands
 ```
 metadata-tui                    # Launch TUI (interactive)
-metadata-tui analyze <paths>    # Analyze files (metadata, GPS, hashes)
-metadata-tui scan <paths>       # Batch-scan files/directories
-metadata-tui gps <paths>        # Extract GPS data
-metadata-tui info <paths>       # File info only
-metadata-tui hash <paths>       # SHA-256 hashes
-metadata-tui batch <paths>      # Batch process directory
-metadata-tui compare <a> <b>    # Field-level comparison of two files
-metadata-tui duplicates <paths># Find duplicate groups (SHA-256)
-metadata-tui timeline <paths>   # Chronological event timeline
-metadata-tui identify <paths>   # Format identification + extension mismatch
-metadata-tui formats            # List supported formats (extractor registry)
-metadata-tui tui                # Explicit TUI command
+metadata-tui a <paths>          # Analyze (alias: analyze) — metadata, GPS, hashes
+metadata-tui s <paths>          # Scan directory (alias: scan)
+metadata-tui g <paths>          # Extract GPS data (alias: gps)
+metadata-tui i <paths>          # File info only (alias: info)
+metadata-tui h <paths>          # SHA-256 hashes (alias: hash)
+metadata-tui b <paths>          # Batch process directory (alias: batch)
+metadata-tui cmp <a> <b>        # Compare two files (aliases: diff, compare)
+metadata-tui dup <paths>        # Find duplicate groups (aliases: d, duplicates)
+metadata-tui t <paths>          # Chronological timeline (alias: timeline)
+metadata-tui id <paths>         # Format identification (alias: identify)
+metadata-tui fmt                # List supported formats (alias: formats)
+metadata-tui ui                 # Explicit TUI command (alias: tui)
 ```
 
-Options: `--recursive`, `--format text|json|csv`, `--output <file>`,
-`--geocode`, `--quiet`/`--verbose`
+Options: `-r/--recursive`, `-f/--format text|json|csv`, `-o/--output <file>`,
+`-c/--config <file>`, `--geocode`
 
 ### Performance
 - Fast startup (<50ms)
@@ -115,12 +115,12 @@ metadata-tui gps photo.jpg --geocode
 metadata-tui batch ./photos --recursive --format csv --output report.csv
 
 # Hash only
-metadata-tui hash photo.jpg --quiet
+metadata-tui h photo.jpg
 ```
 
 ## Configuration
 
-Config file at `~/.config/metadata-tui/config.toml` (auto-created):
+Config file at `~/.config/metadata-tui.toml` (created when you change a setting; override with `--config <path>`):
 ```toml
 [theme]
 name = "default"       # "default" | "high_contrast"

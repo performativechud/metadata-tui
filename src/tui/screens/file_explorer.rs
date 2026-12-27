@@ -197,6 +197,13 @@ impl FileExplorerScreen {
             (KeyCode::Down, KeyModifiers::NONE) => {
                 app.file_explorer.move_down();
             }
+            (KeyCode::PageUp, _) => app.file_explorer.move_by(-10),
+            (KeyCode::PageDown, _) => app.file_explorer.move_by(10),
+            (KeyCode::Home, _) => app.file_explorer.move_to(0),
+            (KeyCode::End, _) => {
+                let last = app.file_explorer.entries.len().saturating_sub(1);
+                app.file_explorer.move_to(last);
+            }
             (KeyCode::Left, KeyModifiers::NONE) => {
                 app.file_explorer.go_up().await?;
             }
@@ -249,23 +256,29 @@ impl FileExplorerScreen {
     }
 
     fn move_up(&mut self) {
-        let sel = self.list_state.borrow().selected();
-        if let Some(selected) = sel {
-            if selected > 0 {
-                self.list_state.borrow_mut().select(Some(selected - 1));
-            }
-        }
+        self.move_by(-1);
     }
 
     fn move_down(&mut self) {
-        let sel = self.list_state.borrow().selected();
-        if let Some(selected) = sel {
-            if selected + 1 < self.entries.len() {
-                self.list_state.borrow_mut().select(Some(selected + 1));
-            }
-        } else if !self.entries.is_empty() {
-            self.list_state.borrow_mut().select(Some(0));
+        self.move_by(1);
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        let current = self
+            .list_state
+            .borrow()
+            .selected()
+            .map(|i| i as isize)
+            .unwrap_or(0);
+        self.move_to((current + delta).max(0) as usize);
+    }
+
+    fn move_to(&mut self, index: usize) {
+        if self.entries.is_empty() {
+            return;
         }
+        let index = index.min(self.entries.len() - 1);
+        self.list_state.borrow_mut().select(Some(index));
     }
 
     /// Collect the files the user wants analyzed (multi-select or highlighted file)
@@ -299,15 +312,24 @@ impl FileExplorerScreen {
     }
 
     async fn enter_dir(&mut self) -> Result<()> {
-        let sel = self.list_state.borrow().selected();
-        if let Some(selected) = sel {
-            if selected < self.entries.len() {
-                let entry = &self.entries[selected];
-                if entry.is_dir {
-                    self.current_dir = entry.path.clone();
-                    self.refresh().await?;
-                }
-            }
+        let target = {
+            let selected = self.list_state.borrow().selected();
+            selected
+                .and_then(|i| self.entries.get(i))
+                .filter(|entry| entry.is_dir)
+                .map(|entry| (entry.name == "..", entry.path.clone()))
+        };
+        if let Some((is_parent, path)) = target {
+            // Keep current_dir canonical instead of appending "..".
+            self.current_dir = if is_parent {
+                self.current_dir
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or(path)
+            } else {
+                path
+            };
+            self.refresh().await?;
         }
         Ok(())
     }
